@@ -181,12 +181,113 @@ pub fn contexts(conn: &Connection) -> Result<String, String> {
     Ok(out)
 }
 
+const ER_INIT: &str = r##"%%{init: {"theme":"base","fontFamily":"Arial, Helvetica, sans-serif","themeVariables":{"fontFamily":"Arial, Helvetica, sans-serif","primaryColor":"#dbeafe","primaryBorderColor":"#2563eb","primaryTextColor":"#1e3a8a","lineColor":"#94a3b8","attributeBackgroundColorOdd":"#f8fafc","attributeBackgroundColorEven":"#e0e7ff","tertiaryColor":"#f8fafc"},"themeCSS":".labelBkg { background-color: #f8fafc !important; }"}}%%"##;
+
+fn context_of(t: &str) -> String {
+    t.split('_').next().unwrap_or(t).to_string()
+}
+
+/// One foreign key: the child's columns, the parent table, and whether every column is NOT NULL.
+struct Fk {
+    cols: Vec<String>,
+    parent: String,
+    required: bool,
+}
+
+fn foreign_keys(conn: &Connection, t: &str) -> Result<Vec<Fk>, String> {
+    let mut st = conn.prepare("SELECT id, \"table\", \"from\" FROM pragma_foreign_key_list(?1) ORDER BY id, seq").map_err(e)?;
+    let rows: Vec<(i64, String, String)> = st.query_map([t], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map_err(e)?.collect::<Result<_, _>>().map_err(e)?;
+    let mut out: Vec<(i64, Fk)> = Vec::new();
+    for (id, parent, col) in rows {
+        match out.iter_mut().find(|(i, _)| *i == id) {
+            Some((_, f)) => f.cols.push(col),
+            None => out.push((id, Fk { cols: vec![col], parent, required: true })),
+        }
+    }
+    for (_, f) in out.iter_mut() {
+        for c in &f.cols {
+            let notnull: i64 = conn.query_row("SELECT \"notnull\" FROM pragma_table_info(?1) WHERE name = ?2", [t, c.as_str()], |r| r.get(0)).map_err(e)?;
+            if notnull == 0 {
+                f.required = false;
+            }
+        }
+    }
+    Ok(out.into_iter().map(|(_, f)| f).collect())
+}
+
+/// The column sets that are unique on their own: the primary key and every unique index
+/// without a WHERE.
+fn unique_sets(conn: &Connection, t: &str) -> Result<Vec<Vec<String>>, String> {
+    let mut out = Vec::new();
+    let mut pk = conn.prepare("SELECT name FROM pragma_table_info(?1) WHERE pk > 0 ORDER BY pk").map_err(e)?;
+    let pk: Vec<String> = pk.query_map([t], |r| r.get(0)).map_err(e)?.collect::<Result<_, _>>().map_err(e)?;
+    out.push(pk);
+    let mut ix = conn.prepare("SELECT name FROM pragma_index_list(?1) WHERE \"unique\" = 1 AND partial = 0").map_err(e)?;
+    let ix: Vec<String> = ix.query_map([t], |r| r.get(0)).map_err(e)?.collect::<Result<_, _>>().map_err(e)?;
+    for i in ix {
+        let mut c = conn.prepare("SELECT name FROM pragma_index_info(?1) ORDER BY seqno").map_err(e)?;
+        let cols: Vec<String> = c.query_map([&i], |r| r.get(0)).map_err(e)?.collect::<Result<_, _>>().map_err(e)?;
+        out.push(cols);
+    }
+    Ok(out)
+}
+
+/// One entity-relationship diagram for each context, from the built schema: every table of the
+/// context with its primary key and foreign key columns, and every foreign key as a
+/// relationship named by its column. The parent side is exactly one when the column is NOT
+/// NULL and zero or one when it is nullable; the child side is zero or one when the column is
+/// unique on its own, else zero or many. A table of another context shows its name only.
+pub fn erds(conn: &Connection) -> Result<String, String> {
+    let tables = masjiduna_sqlite::schema::table_names(conn)?;
+    let mut by_ctx: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for t in &tables {
+        by_ctx.entry(context_of(t)).or_default().push(t.clone());
+    }
+    let mut out = String::from("## Entity-relationship diagrams\n\n");
+    out.push_str("Generated from the database that the migrations build. Each table shows its primary key (PK) and foreign key (FK) columns; ");
+    out.push_str("the other columns are in [`0001_baseline.sql`](adapters/sqlite/migrations/0001_baseline.sql). ");
+    out.push_str("A table of another context shows its name only. Every foreign key is drawn.\n\n");
+    for (ctx, ts) in &by_ctx {
+        let mut body = format!("```mermaid\n{ER_INIT}\nerDiagram\n");
+        for t in ts {
+            let fks = foreign_keys(conn, t)?;
+            let fk_cols: BTreeSet<String> = fks.iter().flat_map(|f| f.cols.clone()).collect();
+            let mut st = conn.prepare("SELECT name, type, pk FROM pragma_table_info(?1) ORDER BY cid").map_err(e)?;
+            let cols: Vec<(String, String, i64)> = st.query_map([t], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map_err(e)?.collect::<Result<_, _>>().map_err(e)?;
+            body.push_str(&format!("  {t} {{\n"));
+            for (name, ty, pk) in cols {
+                let keys = match (pk > 0, fk_cols.contains(&name)) {
+                    (true, true) => "PK, FK",
+                    (true, false) => "PK",
+                    (false, true) => "FK",
+                    (false, false) => continue,
+                };
+                let ty = if ty.is_empty() { "ANY".to_string() } else { ty };
+                body.push_str(&format!("    {ty} {name} {keys}\n"));
+            }
+            body.push_str("  }\n");
+        }
+        for t in ts {
+            let unique = unique_sets(conn, t)?;
+            for f in foreign_keys(conn, t)? {
+                let parent_side = if f.required { "||" } else { "|o" };
+                let child_side = if unique.iter().any(|u| *u == f.cols) { "o|" } else { "o{" };
+                body.push_str(&format!("  {} {parent_side}--{child_side} {t} : \"{}\"\n", f.parent, f.cols.join(", ")));
+            }
+        }
+        body.push_str("```\n");
+        out.push_str(&format!("<details>\n<summary>{ctx}</summary>\n\n{body}\n</details>\n\n"));
+    }
+    Ok(out)
+}
+
 /// The generated part of the README, between its markers.
 pub fn generated(root: &Path, conn: &Connection) -> Result<String, String> {
     Ok(format!(
-        "{BEGIN}\n\n**The crates.**\n\n{}\n**The schema's contexts.**\n\n{}\n{END}",
+        "{BEGIN}\n\n**The crates.**\n\n{}\n**The schema's contexts.**\n\n{}\n{}{END}",
         crates(root)?,
-        contexts(conn)?
+        contexts(conn)?,
+        erds(conn)?
     ))
 }
 

@@ -51,8 +51,9 @@ The Verus release used is `0.2026.11.22.1ce6a59`. The file used here was
    whole migration flow.
 8. **`rcdc`** builds the database, adds `examples/later_features.sql` as the next version, and
    runs every test on the engine (below).
-9. **README diagrams.** `rcdc --diagrams` generates the README's two diagrams again: the crates
-   from the workspace manifests, and the schema's contexts from the built database. The README
+9. **README diagrams.** `rcdc --diagrams` generates the README's diagrams again: the crates
+   from the workspace manifests, and from the built database the schema's contexts and one
+   entity-relationship diagram for each context (keys, foreign keys and their cardinality). The README
    must hold exactly that text. `--write` puts it there.
 
 ## What `rcdc` does
