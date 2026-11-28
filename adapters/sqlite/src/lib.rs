@@ -12,6 +12,8 @@
 pub mod access;
 pub mod allow;
 pub mod connection;
+pub mod dictionary;
+pub mod erasure;
 pub mod lifecycle;
 pub mod run;
 pub mod schema;

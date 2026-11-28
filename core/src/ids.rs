@@ -1,7 +1,8 @@
-//! Model of identifier allocation.
+//! Model of identifier allocation, and the shape of a UUID version 7.
 //!
-//! Schema objects: `INTEGER PRIMARY KEY AUTOINCREMENT` on directory_mosque, schedule_revision,
-//! platform_audit_log, platform_domain_event and platform_public_change.
+//! Schema objects: `INTEGER PRIMARY KEY AUTOINCREMENT` on the per-cell sequences
+//! (schedule_revision.seq, platform_domain_event.position, platform_public_change.seq and the
+//! ledgers), and the UUIDv7 shape CHECKs on every identifier column.
 //!
 //! SQLite keeps a high-water mark for an AUTOINCREMENT table. A new row gets the mark plus one,
 //! and deleting rows never lowers the mark. A plain `INTEGER PRIMARY KEY` gives the largest
@@ -146,6 +147,185 @@ pub fn next_auto_exec(high: u64) -> (r: u64)
         r as int == insert_auto(Alloc { live: Set::empty(), issued: Set::empty(), high: high as int }).high,
 {
     high + 1
+}
+
+// ---------------------------------------------------------------------------------------
+// UUID version 7 (RFC 9562), stored as 16 bytes: 48 bits of Unix time in milliseconds, the
+// version nibble 0111 in the high half of byte 6, and the variant bits 10 at the top of byte 8.
+// The SQL CHECKs on every identifier column state the same three rules; the runner compares
+// them with this function on the engine.
+// ---------------------------------------------------------------------------------------
+
+pub open spec fn is_uuid7(b: Seq<u8>) -> bool {
+    &&& b.len() == 16
+    &&& b[6] / 16 == 7
+    &&& b[8] / 64 == 2
+}
+
+pub fn is_uuid7_exec(b: &[u8]) -> (r: bool)
+    ensures r == is_uuid7(b@),
+{
+    if b.len() != 16 {
+        return false;
+    }
+    b[6] / 16 == 7 && b[8] / 64 == 2
+}
+
+// ---------------------------------------------------------------------------------------
+// Order. SQLite compares two BLOBs byte by byte (memcmp, then length). For two stored forms of
+// the same length, that order equals the order of the big-endian numbers they hold, and a UUIDv7
+// holds its 48-bit time in the first six bytes, so an earlier millisecond sorts first. Within one
+// millisecond the order is the random bits' order: the history of a schedule therefore keeps
+// its own sequence and does not rest on it.
+// ---------------------------------------------------------------------------------------
+
+pub open spec fn pow256(n: nat) -> nat
+    decreases n,
+{
+    if n == 0 {
+        1
+    } else {
+        256 * pow256((n - 1) as nat)
+    }
+}
+
+/// The big-endian number of a byte string.
+pub open spec fn be(s: Seq<u8>) -> nat
+    decreases s.len(),
+{
+    if s.len() == 0 {
+        0
+    } else {
+        s[0] as nat * pow256((s.len() - 1) as nat) + be(s.subrange(1, s.len() as int))
+    }
+}
+
+/// The byte order of BLOBs of the same length: the first byte that differs decides.
+pub open spec fn bytes_lt(a: Seq<u8>, b: Seq<u8>) -> bool
+    decreases a.len(),
+{
+    if a.len() == 0 || b.len() == 0 {
+        false
+    } else if a[0] != b[0] {
+        a[0] < b[0]
+    } else {
+        bytes_lt(a.subrange(1, a.len() as int), b.subrange(1, b.len() as int))
+    }
+}
+
+pub proof fn lemma_pow256_pos(n: nat)
+    ensures
+        pow256(n) >= 1,
+    decreases n,
+{
+    if n > 0 {
+        lemma_pow256_pos((n - 1) as nat);
+    }
+}
+
+pub proof fn lemma_be_bound(s: Seq<u8>)
+    ensures
+        be(s) < pow256(s.len()),
+    decreases s.len(),
+{
+    if s.len() > 0 {
+        let t = s.subrange(1, s.len() as int);
+        lemma_be_bound(t);
+        let p = pow256((s.len() - 1) as nat);
+        assert(t.len() == s.len() - 1);
+        assert(s[0] as nat <= 255);
+        assert(be(s) == s[0] as nat * p + be(t));
+        assert(s[0] as nat * p + be(t) < s[0] as nat * p + p);
+        assert(s[0] as nat * p + p == (s[0] as nat + 1) * p) by (nonlinear_arith);
+        assert((s[0] as nat + 1) * p <= 256 * p) by (nonlinear_arith)
+            requires
+                s[0] as nat <= 255,
+        ;
+    }
+}
+
+/// For byte strings of the same length, byte order is number order.
+pub proof fn lemma_bytes_lt_is_be_lt(a: Seq<u8>, b: Seq<u8>)
+    requires
+        a.len() == b.len(),
+    ensures
+        bytes_lt(a, b) <==> be(a) < be(b),
+    decreases a.len(),
+{
+    if a.len() > 0 {
+        let n = a.len();
+        let ta = a.subrange(1, n as int);
+        let tb = b.subrange(1, n as int);
+        let p = pow256((n - 1) as nat);
+        lemma_be_bound(ta);
+        lemma_be_bound(tb);
+        assert(ta.len() == n - 1 && tb.len() == n - 1);
+        let x = a[0] as nat;
+        let y = b[0] as nat;
+        if x < y {
+            assert(x * p + be(ta) < y * p + be(tb)) by (nonlinear_arith)
+                requires
+                    x < y,
+                    be(ta) < p,
+            ;
+        } else if y < x {
+            assert(y * p + be(tb) < x * p + be(ta)) by (nonlinear_arith)
+                requires
+                    y < x,
+                    be(tb) < p,
+            ;
+        } else {
+            lemma_bytes_lt_is_be_lt(ta, tb);
+        }
+    }
+}
+
+/// The time of a UUIDv7: its first six bytes as a number of milliseconds.
+pub open spec fn uuid7_ms(b: Seq<u8>) -> nat {
+    be(b.subrange(0, 6))
+}
+
+/// An identifier made in an earlier millisecond sorts before one made later, by the byte order
+/// that an index on the BLOB uses.
+pub proof fn theorem_earlier_millisecond_sorts_first(a: Seq<u8>, b: Seq<u8>)
+    requires
+        is_uuid7(a),
+        is_uuid7(b),
+        uuid7_ms(a) < uuid7_ms(b),
+    ensures
+        bytes_lt(a, b),
+        be(a) < be(b),
+{
+    lemma_prefix_decides(a, b, 6);
+    lemma_bytes_lt_is_be_lt(a, b);
+}
+
+/// If the first k bytes, as numbers, are smaller, the whole string sorts first.
+pub proof fn lemma_prefix_decides(a: Seq<u8>, b: Seq<u8>, k: nat)
+    requires
+        a.len() == b.len(),
+        k <= a.len(),
+        be(a.subrange(0, k as int)) < be(b.subrange(0, k as int)),
+    ensures
+        bytes_lt(a, b),
+    decreases k,
+{
+    let pa = a.subrange(0, k as int);
+    let pb = b.subrange(0, k as int);
+    lemma_bytes_lt_is_be_lt(pa, pb);
+    assert(k > 0);
+    if a[0] != b[0] {
+        assert(pa[0] == a[0] && pb[0] == b[0]);
+    } else {
+        let ta = a.subrange(1, a.len() as int);
+        let tb = b.subrange(1, b.len() as int);
+        assert(pa.subrange(1, k as int) =~= ta.subrange(0, k - 1));
+        assert(pb.subrange(1, k as int) =~= tb.subrange(0, k - 1));
+        assert(pa[0] == pb[0]);
+        lemma_bytes_lt_is_be_lt(ta.subrange(0, k - 1), tb.subrange(0, k - 1));
+        lemma_bytes_lt_is_be_lt(pa.subrange(1, k as int), pb.subrange(1, k as int));
+        lemma_prefix_decides(ta, tb, (k - 1) as nat);
+    }
 }
 
 } // verus!

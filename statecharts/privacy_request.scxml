@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Generated from core/src/lifecycles.rs by the statecharts program. Do not edit by hand. -->
+<!-- Governs privacy_request.status. Moves: proposal. -->
+<scxml xmlns="http://www.w3.org/2005/07/scxml" version="1.0" initial="received">
+  <state id="received">
+    <transition event="verify" target="verified"/>
+    <transition event="refuse" target="refused"/>
+    <transition event="withdraw" target="withdrawn"/>
+  </state>
+  <state id="verified">
+    <transition event="start" target="in_progress"/>
+    <transition event="refuse" target="refused"/>
+    <transition event="withdraw" target="withdrawn"/>
+  </state>
+  <state id="in_progress">
+    <transition event="complete" target="completed"/>
+    <transition event="refuse" target="refused"/>
+  </state>
+  <final id="completed"/>
+  <final id="refused"/>
+  <final id="withdrawn"/>
+</scxml>

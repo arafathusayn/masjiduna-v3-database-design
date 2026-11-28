@@ -1,8 +1,9 @@
 # Masjiduna v3 database design
 
 A worldwide, multilingual, MCP-ready schema with attribute-based access control, SCXML
-lifecycles, and additive-only migrations behind a Verus-verified core. SQLite adapter included;
-RC/DC-tested.
+lifecycles, and additive-only migrations behind a Verus-verified core. One database per region,
+UUIDv7 identifiers, a data dictionary that the migrator checks, and a verified erasure order.
+SQLite adapter included; RC/DC-tested.
 
 Masjiduna is a directory of mosques with prayer times, Ramadan and Eid programs, stewardship by
 mosque staff, and community reviews and events. This repository holds its database design, the
@@ -12,15 +13,15 @@ verified rules that guard it, and the tools that check both.
 
 | Path | What it is |
 |---|---|
-| `database-design.md` | The design: contexts, aggregates, conventions, access control, MCP, languages, limits, migrations, scale, lifecycles, layout, portability and open decisions. Read it first. |
+| `database-design.md` | The design: contexts, aggregates, conventions, access control, MCP, languages, limits, migrations, scale, lifecycles, layout, portability, open decisions, and regions and data protection (section 18). Read it first. |
 | `adapters/sqlite/migrations/` | The schema: `0001_baseline.sql` and `0002_launch_access_policies.sql`. |
 | `adapters/sqlite/projections.sql` | The search index, in its own database file. |
 | `statecharts/` | One W3C SCXML file per status lifecycle, generated from the core. |
 | `examples/later_features.sql` | Six later features added without changing an old table. |
 | `legacy-map.md` | Where each table and column of the old application goes. |
-| `core/` | The rules that Verus proves: the additive gate, the migration ledger, the access decision, the lifecycle machines and the coverage judge. |
+| `core/` | The rules that Verus proves: the additive gate, the migration ledger and the fleet rule, the access decision, the lifecycle machines, the coverage judge, UUIDv7 order, the data dictionary rules, the erasure order and the presence protocol between cells. |
 | `ports/` | The traits between the core and an engine, and the flows written once against them. |
-| `adapters/sqlite/` | The SQLite adapter (`rusqlite`): migrator, allow-list, schema reader, policy and lifecycle sources. |
+| `adapters/sqlite/` | The SQLite adapter (`rusqlite`): migrator, allow-list, schema and dictionary readers, policy and lifecycle sources, and the erasure plan. |
 | `verification/` | The RC/DC runner, the `verify` program, the W3C SCXML schema files and `RESULTS.md`. |
 
 ## Checked, by one run of `verify`
@@ -29,16 +30,18 @@ verified rules that guard it, and the tools that check both.
 VERUS_HOME=<folder that holds the verus binary> cargo run --release -p masjiduna_verify --bin verify
 ```
 
-- Verus 0.2026.11.22.1ce6a59 with `--no-cheating`: 296 verified, 0 errors. No escape hatch in
-  the core; every crate forbids unsafe code; 17 mutants of the core, every one refused.
+- Verus 0.2026.11.22.1ce6a59 with `--no-cheating`: 381 verified, 0 errors. No escape hatch in
+  the 16 core files; every crate forbids unsafe code; 34 mutants of the core, every one refused.
 - The core and the ports depend on no SQLite crate.
-- 12 statecharts equal a fresh generation from the core, and 12 of 12 validate against the W3C
+- 15 statecharts equal a fresh generation from the core, and 15 of 15 validate against the W3C
   SCXML 1.0 schema.
-- On SQLite 3.54.1 (bundled with `rusqlite` 0.43.0), over 100 tables, 202 indexes and 100
-  triggers: 420 decisions with 552 conditions, every condition meeting MC/DC and RC/DC (or proven
-  unable to form the pair), from 1311 test rows; 66 unconditional triggers fired; 13 verified
-  models agree with the engine; `INSERT OR REPLACE` refused on 40 tables; 13 lifecycles conform
-  and 12 agree in all six places; no type rule or foreign key rule broken.
+- On SQLite 3.54.1 (bundled with `rusqlite` 0.43.0), over 140 tables, 256 indexes and 176
+  triggers: 666 decisions with 877 conditions, every condition meeting MC/DC and RC/DC (or proven
+  unable to form the pair), from 2017 test rows; 101 unconditional triggers fired; 17 models
+  agree with the engine (among them the dictionary check in the migrator, every home-only table,
+  the erasure of one actor in every table with a backup restored and replayed, and two cells);
+  `INSERT OR REPLACE` tried on 60 tables; fixed columns tried on 26 tables; 16 lifecycles run on
+  the engine and 15 agree in all six places; no type rule or foreign key rule broken.
 
 `verification/RESULTS.md` has the details. `verification/README.md` says what each check
 trusts and what it does not cover.
@@ -55,6 +58,9 @@ trusts and what it does not cover.
 - The proofs cover the shape of a migration, not the rows it inserts.
 - That the application calls the access decision for every command, with honest attributes.
 - The open decisions in `database-design.md`, section 13, need the owner.
+- Whether any deployment meets a data protection law. That is a legal finding; section 18 says
+  what the schema supports and what stays with the application, the operators and a lawyer.
+- Whether each column of the data dictionary is classified correctly. People must read it.
 
 ## Requirements to build
 

@@ -287,7 +287,7 @@ fn observe(conn: &Connection, d: &RawDecision, row: &Row) -> Result<bool, String
             if d.name == "schedule_slot_revision_belongs" {
                 // The slot exists and points to its own revision 1. Then the pointer is changed.
                 let mut base = row.clone();
-                set(&mut base, "current_revision_id", "1");
+                set(&mut base, "current_revision_id", &fixtures::named("REV1").ok_or("no REV1")?);
                 exec(conn, &insert_sql(&d.table, &base))?;
                 let target = get(row, "current_revision_id").ok_or("no current_revision_id")?;
                 let id = get(row, "id").ok_or("no id")?;
@@ -298,7 +298,22 @@ fn observe(conn: &Connection, d: &RawDecision, row: &Row) -> Result<bool, String
                 // Insert the row as it was (x = old_x), then update every x that has an old_x.
                 let olds = old_columns(&d.expr)?;
                 if olds.is_empty() {
-                    return Err("an UPDATE trigger whose WHEN names no OLD column has no test procedure".to_string());
+                    // The WHEN reads only NEW. Insert the table's template row, which is valid,
+                    // then update the columns of `UPDATE OF` to the test row's values.
+                    let of = toks[..on].windows(2).position(|w| sqltext::is_word(&w[0], "UPDATE") && sqltext::is_word(&w[1], "OF"));
+                    let Some(of) = of else {
+                        return Err("an UPDATE trigger with no OF list and no OLD column in its WHEN has no test procedure".to_string());
+                    };
+                    let cols: Vec<String> = toks[of + 2..on].iter().filter(|t| t.k != K::Punct).map(|t| t.text.clone()).collect();
+                    let template = fixtures::template(&d.table).ok_or_else(|| format!("no template row for table {}", d.table))?;
+                    let base: Row = fixtures::pairs(&fixtures::expand(template), ";")?;
+                    let mut sets = Vec::new();
+                    for c in &cols {
+                        let new = get(row, c).ok_or_else(|| format!("no {c} in the test row"))?.to_string();
+                        sets.push(format!("{c} = {new}"));
+                    }
+                    insert_row(conn, &d.table, &base).map_err(|e| format!("the row before the UPDATE: {}", e.text()))?;
+                    return fires(conn.execute_batch(&format!("UPDATE {} SET {} WHERE rowid = last_insert_rowid()", d.table, sets.join(", "))));
                 }
                 let mut base: Row = row.iter().filter(|(c, _)| !c.starts_with("old_")).cloned().collect();
                 let mut sets = Vec::new();
@@ -440,7 +455,7 @@ fn run_inner(conn: &Connection, d: &RawDecision, report: &mut DecisionReport) ->
         exec(conn, "SAVEPOINT rcdc_row")?;
         let result = (|| -> Result<Obs, String> {
             for s in fixtures::setup_for(&d.name, &d.table) {
-                let mut sql = s.to_string();
+                let mut sql = fixtures::expand(s);
                 for (c, v) in &row {
                     sql = sql.replace(&format!("{{{c}}}"), v);
                 }

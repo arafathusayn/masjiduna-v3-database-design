@@ -10,6 +10,7 @@
 //! `judge` in the `masjiduna_core` crate, and every model prediction from a verified function.
 #![forbid(unsafe_code)]
 
+mod cells;
 mod decisions;
 mod fixtures;
 mod lifecycle_check;
@@ -41,8 +42,22 @@ pub fn files(dir: &str, later: Option<&str>) -> Result<Vec<MigrationFile>, Strin
     Ok(files)
 }
 
-/// A database built by the migrator, with foreign keys switched off afterwards.
+/// A database built by the migrator and provisioned as the cell of region bd, with the test
+/// actors of `fixtures::BASE`, and foreign keys switched off afterwards.
 pub fn build(dir: &str, later: Option<&str>) -> Result<Connection, String> {
+    let conn = build_unprovisioned(dir, later)?;
+    conn.execute_batch("PRAGMA foreign_keys = ON;").map_err(|e| e.to_string())?;
+    masjiduna_sqlite::run::provision(&conn, "bd", 1000).map_err(|e| e.0)?;
+    for s in fixtures::BASE {
+        conn.execute_batch(&fixtures::expand(s)).map_err(|e| format!("base rows: {e}"))?;
+    }
+    conn.execute_batch("PRAGMA foreign_keys = OFF;").map_err(|e| e.to_string())?;
+    Ok(conn)
+}
+
+/// The same database before the cell is provisioned. The tables of
+/// `fixtures::UNPROVISIONED` are tested on it, because their one row is the provisioning.
+pub fn build_unprovisioned(dir: &str, later: Option<&str>) -> Result<Connection, String> {
     let mut conn = masjiduna_sqlite::connection::open_memory()?;
     migrate_files(&mut conn, &files(dir, later)?).map_err(|e| e.0)?;
     conn.execute_batch("PRAGMA foreign_keys = OFF;").map_err(|e| e.to_string())?;
@@ -124,17 +139,25 @@ fn main() {
 
 fn run(schema: &str, later: &str, charts: &str, report_path: Option<&str>) -> Result<bool, String> {
     let conn = build(schema, Some(later))?;
+    let bare = build_unprovisioned(schema, Some(later))?;
+    let on = |table: &str| if fixtures::UNPROVISIONED.contains(&table) { &bare } else { &conn };
     let version: String = conn.query_row("SELECT sqlite_version()", [], |r| r.get(0)).map_err(|e| e.to_string())?;
     let cat = catalog(&conn)?;
 
-    let reports: Vec<DecisionReport> = cat.decisions.iter().map(|d| run_decision(&conn, d)).collect();
-    let trigger_results = models::unconditional_triggers(&conn, &cat.unconditional_triggers);
+    let reports: Vec<DecisionReport> = cat.decisions.iter().map(|d| run_decision(on(&d.table), d)).collect();
+    let trigger_results: Vec<(String, Result<(), String>)> = cat
+        .unconditional_triggers
+        .iter()
+        .flat_map(|t| models::unconditional_triggers(on(&t.1), std::slice::from_ref(t)))
+        .collect();
     let model_results = models::run_all(schema, later)?;
-    let replace = replace::run(&conn, schema)?;
+    let replace = replace::run(&conn, &bare, schema)?;
     let fixed = replace::fixed_columns(&conn)?;
     let conformance = lifecycle_check::conformance(&conn)?;
     let equality = lifecycle_check::equality(&build(schema, None)?, Path::new(charts))?;
-    let type_problems = lifecycle_check::type_rules(&conn)?;
+    let mut type_problems = lifecycle_check::type_rules(&conn)?;
+    type_problems.extend(cells::region_type_rules(&conn)?);
+    let published = cells::published_personal(&conn)?;
 
     let mut out = String::new();
     let failed_decisions: Vec<&DecisionReport> = reports.iter().filter(|r| !r.failures.is_empty()).collect();
@@ -253,7 +276,13 @@ fn run(schema: &str, later: &str, charts: &str, report_path: Option<&str>) -> Re
         };
         let _ = writeln!(out, "| `{code}` | {res} |");
     }
-    let _ = writeln!(out, "\nType rules (STRICT tables, ANY columns, status columns, 0/1 columns, JSON columns): {}.", if type_problems.is_empty() { "no problem found".to_string() } else { format!("{} problems", type_problems.len()) });
+    let _ = writeln!(out, "\nType rules (STRICT tables, ANY columns, status columns, 0/1 columns, JSON columns, foreign key types, INTEGER keys of local and home-only tables, law-owned values): {}.", if type_problems.is_empty() { "no problem found".to_string() } else { format!("{} problems", type_problems.len()) });
+    let _ = writeln!(out, "\n## What is published about a person\n");
+    let _ = writeln!(out, "The columns the dictionary marks as published that hold personal or sensitive data: {}. Their legal class is `public`, our working assignment (under s. 29 of the Act the Government classifies, and its schedule has not been read). Whether each needs the person's consent is an open decision.\n", published.len());
+    let _ = writeln!(out, "| Table | Column | Category | Subject |\n|---|---|---|---|");
+    for (t, c, cat, subj) in &published {
+        let _ = writeln!(out, "| `{t}` | `{c}` | {cat} | {subj} |");
+    }
 
     let _ = writeln!(out, "\n## REPLACE over kept rows\n");
     let _ = writeln!(out, "Every connection is opened by the adapter with `recursive_triggers = ON`. For each of the {} tables with a refusing BEFORE DELETE trigger, `INSERT OR REPLACE` of an existing key and `UPDATE OR REPLACE` onto another row's unique values were both run.\n", replace.tables.len());

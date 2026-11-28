@@ -3,14 +3,15 @@
 //!
 //! 1. Ask the verified `plan_exec` which files are pending, from the files and the ledger.
 //! 2. For each pending file: the adapter's text check (for SQLite, the allow-list); the schema
-//!    after a dry run on an empty copy, judged by the verified gate; then the real run, in which
-//!    the adapter records the ledger row and the verified gate judges the schema again before
-//!    the adapter commits.
+//!    after a dry run on an empty copy, judged by the verified gate and by the verified dictionary
+//!    check; then the real run, in which the adapter records the ledger row and both verified
+//!    checks judge the schema again before the adapter commits.
 //!
 //! There is no option, flag or environment variable that skips a check.
 use crate::ids::MigrationVersion;
 use masjiduna_core::additive::{admitted_exec, has_extension_exec, Rule, Table};
 use masjiduna_core::ledger::{plan_exec, Checksum, Entry};
+use masjiduna_core::residency::{check_exec, Failure, Tab};
 
 #[derive(Debug)]
 pub struct Refusal(pub String);
@@ -57,6 +58,37 @@ pub fn words(b: &[u8; 32]) -> Checksum {
 pub struct Schema {
     pub tables: Vec<Table>,
     pub names: Vec<String>,
+    /// What the data dictionary says about every table and column, beside what the catalogue
+    /// says (residency.rs).
+    pub dictionary: Dictionary,
+}
+
+/// The facts the verified dictionary check reads, with the names for a refusal message.
+pub struct Dictionary {
+    pub tables: Vec<Tab>,
+    /// Current dictionary rows that name a table or a column that does not exist.
+    pub orphans: u64,
+    /// The name of each table and of each of its columns, in the order of `tables`.
+    pub names: Vec<(String, Vec<String>)>,
+}
+
+/// The verified dictionary check, with the table and column it refuses.
+pub fn dictionary(d: &Dictionary) -> Result<(), Refusal> {
+    match check_exec(&d.tables, d.orphans) {
+        None => Ok(()),
+        Some(_) if d.orphans != 0 => refuse(format!("the dictionary check refused: {} dictionary rows name a table or column that does not exist", d.orphans)),
+        Some((i, f)) => {
+            let (t, cols) = d.names.get(i).map(|(t, c)| (t.as_str(), c.as_slice())).unwrap_or(("?", &[]));
+            let at = match f {
+                Failure::Table => format!("table {t}"),
+                Failure::Column(j) => format!("column {t}.{}", cols.get(j).map(|s| s.as_str()).unwrap_or("?")),
+            };
+            refuse(format!(
+                "the dictionary check refused {at}: it has no current dictionary row, or its row breaks a rule \
+                 (residency, erasure, category, published class, release path or home-only trigger)"
+            ))
+        }
+    }
 }
 
 /// The schema catalogue port.
@@ -135,7 +167,11 @@ pub fn migrate<E: MigrationEngine>(engine: &mut E, files: &[MigrationFile]) -> R
         let before = engine.schema().map_err(Refusal)?;
         let after = engine.dry_run(file).map_err(|e| Refusal(format!("{label}: {e}")))?;
         gate(&before, &after).map_err(|e| Refusal(format!("{label}: {e}")))?;
-        engine.apply(file, &mut |old, new| gate(old, new).map_err(|e| Refusal(format!("{label}: {e}"))))?;
+        dictionary(&after.dictionary).map_err(|e| Refusal(format!("{label}: {e}")))?;
+        engine.apply(file, &mut |old, new| {
+            gate(old, new).map_err(|e| Refusal(format!("{label}: {e}")))?;
+            dictionary(&new.dictionary).map_err(|e| Refusal(format!("{label}: {e}")))
+        })?;
         done.push(file.version);
     }
     Ok(done)

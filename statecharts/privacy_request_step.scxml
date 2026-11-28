@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Generated from core/src/lifecycles.rs by the statecharts program. Do not edit by hand. -->
+<!-- Governs privacy_request_step.state. Moves: proposal. -->
+<scxml xmlns="http://www.w3.org/2005/07/scxml" version="1.0" initial="pending">
+  <state id="pending">
+    <transition event="finish" target="done"/>
+    <transition event="fail" target="failed"/>
+    <transition event="skip" target="not_applicable"/>
+  </state>
+  <final id="done"/>
+  <state id="failed">
+    <transition event="retry" target="pending"/>
+  </state>
+  <final id="not_applicable"/>
+</scxml>

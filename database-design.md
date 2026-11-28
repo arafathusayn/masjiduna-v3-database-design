@@ -136,8 +136,10 @@ Each convention is in the header of `0001_baseline.sql`. The reasons:
   partial index does not count, because it does not hold every row.
 - **No secret in clear.** No password, access token, refresh token or third-party credential.
   A token is stored only as its SHA-256.
-- **Better Auth tables are separate.** Nothing here references them; `identity_actor.id` equals
-  the Better Auth user id.
+- **Better Auth tables are separate.** Nothing here references them. `identity_actor.id` is our
+  own UUIDv7; the provider's user id is kept in `identity_actor_login`, a home-only row that is
+  deleted on erasure.
+- **Identifiers are UUIDv7 in a 16-byte BLOB**, with three named CHECKs each (section 18).
 - **Connection settings** (`foreign_keys`, `recursive_triggers`, `synchronous = FULL`, WAL,
   `busy_timeout = 5000`) are set by the adapter's one connection opener
   (`adapters/sqlite/src/connection.rs`). "Permanent", "append-only" and "final" in this document
@@ -271,14 +273,14 @@ Every bound in the schema, and where it comes from:
 | 2 letters | country codes | ISO 3166-1 alpha-2 |
 | 100 to 599 | `platform_idempotency_record.response_status` | HTTP status codes |
 | 64 hex characters | every SHA-256 column | SHA-256 |
-| 36 characters | every UUID column | UUID text form |
+| 16 bytes, version 7, variant `10` | every identifier column | RFC 9562 |
 | -90 to 90, -180 to 180 | latitude, longitude | geography |
 | nights 1 to 30 | `season_program_session` khatam and start night | a Hijri month |
 | 1300 to 1999 | Hijri years | a guard: it stops a Gregorian year typed by mistake |
 | 1 to 2048 | MCP `client_id`, grant `resource` | URL length that clients and servers accept |
-| 1 to 255 | `mcp_input_request.input_key`, `mcp_task.id`, `mcp_primitive.name`, resource ids | judgement call |
+| 1 to 255 | `mcp_input_request.input_key`, `mcp_primitive.name` | judgement call |
 | 1 to 64 | phone numbers | judgement call: room for extensions and formatting |
-| 1 to 255 | slug, idempotency key, actor id | judgement call |
+| 1 to 255 | slug, idempotency key | judgement call |
 | 1 to 100 | rakats | judgement call |
 
 Every text that a person types is only required to be not blank.
@@ -411,10 +413,9 @@ Each item needs the owner. None is settled by this design.
    this), or the rule must be relaxed by a new migration for the import.
 4. **What "permanent" means.** It holds for connections opened through the adapter (section 4).
    Without `recursive_triggers`, `INSERT OR REPLACE` deletes a kept row without firing its
-   trigger. A person with the file and another tool can do anything. Six tables allow DELETE on
-   purpose (`access_decision_log`, `mcp_call`, `mcp_input_request`, `mcp_task`, `mcp_token`,
-   `schedule_slot`); on them REPLACE is the same as DELETE then INSERT, so no second guard was
-   added.
+   trigger. A person with the file and another tool can do anything. The tables whose erasure
+   action is `delete_row` (section 18) allow DELETE on purpose; on them REPLACE is the same as
+   DELETE then INSERT, so no second guard was added.
 5. **The final states.** 23 states have no move out and are flagged `is_final`. State rows
    are permanent and no move may ever leave a final state, so once the baseline is applied to
    a real database none of these can ever gain a move. Several are product calls:
@@ -445,6 +446,24 @@ Each item needs the owner. None is settled by this design.
 10. **The unclear legacy columns** in `legacy-map.md`: the user name fields and profile image,
    the old notifications, the prayer time history, and two columns of the old mosques and
    profiles.
+11. **Regions** (section 18). Which cells exist and which country maps to which, and whether one
+   cell takes every country with no row; what decides a person's home region (declared
+   residence, citizenship, or where they are); how sign-in finds the home cell; whether a
+   platform role holds in one cell or in all (today a role given at home does not reach a stub);
+   a suspension or erasure fails open abroad until the application carries it along the
+   presence rows.
+12. **For a lawyer.** Whether the Act of 2026, its regulations or the National Data Management
+   Act, 2026 require a copy in Bangladesh for any class of data held here; the basis for each
+   stub transfer; the legal class of each column (our working assignment today); whether staff
+   names in the public directory need the staff member's consent; children's data.
+13. **Decided by the owner, with their price recorded.** Follows live in the mosque's cell (a
+   sensitive row abroad for each follow of a mosque abroad); identifiers are 16-byte BLOBs; the
+   actor id is version 7 (the creation time stays in the tombstone's id); one shared MCP entry
+   (a client can see the home region of the person who authorised it); after erasure the person
+   is released, not kept as an unknown identifier.
+14. **Retention and erasure technique.** The retention period of each table (`privacy_retention`
+   has no values yet); erasure by ledger replay, as built, or by per-actor keys; what to keep
+   after erasure and on what ground.
 
 ## 14. Verification
 
@@ -465,6 +484,10 @@ Each item needs the owner. None is settled by this design.
 - **Lifecycles**: section 15.
 - **REPLACE and fixed columns.** Every table that keeps its rows is tried with `INSERT OR
   REPLACE`, and every column fixed after insert is tried with an UPDATE.
+- **Regions** (section 18): the dictionary check in the migrator, every home-only table with a
+  home actor, a stub, no residency and no cell row, mosque residency, the erasure plan on one
+  actor in every table with a backup restored and replayed, two cells with the fleet rule and
+  the presence walk, and the cross-cell access scenarios.
 
 ## 15. Lifecycles and statecharts
 
@@ -840,3 +863,182 @@ tried.
 | FTS5 in a separate file | `tsvector` with a GIN index, or a separate search service |
 | WAL and `synchronous = FULL` | server settings |
 
+## 18. Regions and data protection
+
+### 18.1 What this section claims, and what it does not
+
+This design does not make any deployment lawful under the Bangladesh Personal Data Protection
+Act, 2026, the GDPR or any other law. Whether a deployment meets a law is a legal finding, and
+no test here makes it. This section says what the schema supports, what the core proves, and
+what stays with the application, the operators and a lawyer.
+
+- No proof judges whether a column was classified correctly. People must read the data
+  dictionary (18.4).
+- No single database can enforce a rule that spans cells, such as "one home cell for each
+  actor". Where such a rule is stated, the application keeps it.
+- The Act of 2026 has no English text yet. Every quotation of it in this repository is our
+  translation. The regulations under it, and the National Data Management Act, 2026, were not
+  read.
+- Religious belief is sensitive data under both laws, so every row linked to an actor is
+  treated as sensitive: a follow, a review, a stewardship request, a program.
+
+### 18.2 One database per region
+
+A **cell** is one database for one region. Each cell is seeded with the same migrations and
+provisioned once with its region (`migrate <db> <dir> --region <code>`), which writes the one
+row of `platform_cell`. Bangladesh (`bd`) is the first region; `eu` is seeded as the second.
+Countries map to regions in `platform_region_country`.
+
+- **A mosque lives in the cell of its country, and only there.** `directory_mosque` refuses an
+  insert, and a change of country, when the country does not map to this cell's region. The
+  shape of a country code (two capital letters) is not a CHECK on `directory_mosque` any more:
+  the region trigger decides first, and a country is valid only as a key of
+  `platform_region_country`, whose own CHECKs hold the shape.
+- **A person has one home cell.** Their account, profile, contacts, consents, privacy requests
+  and MCP grants live there and nowhere else (`home_only` tables, each with a `_home` trigger
+  that refuses a row for an actor whose current residency is not this cell's region).
+- **A stub is a transfer.** When a person acts on a mosque of another cell (follows it, reviews
+  it, stewards it, authorises a client for it), that cell holds a **stub**: an actor row and a
+  residency row that names the home region, and nothing else about the person. Rows about the
+  person are then written in the other cell, and they are sensitive because they show religious
+  practice. The design does this on purpose, because the owner decided that a mosque's data
+  lives only in the mosque's cell. Each stub needs a recorded basis: the home cell writes an
+  `identity_actor_presence` row (region, first time, mechanism) **before** the stub exists, and a
+  mechanism that needs a consent is refused without one. Whether the basis is good in law is a
+  lawyer's finding.
+- **Follows live in the mosque's cell** (the owner's choice). The price, in plain words: every
+  follow of a mosque abroad stores a sensitive row about the person in another region.
+- **A read abroad goes as a guest.** A public read of another cell leaves no row about the
+  person there. Any write, and any read that needs to know who asks, needs a stub with a
+  presence row first.
+- **Identifiers are UUIDv7 (RFC 9562), stored as 16-byte BLOBs**, so a row keeps its id when it
+  is copied between cells and two cells never mint the same id. Each id column has three named
+  CHECKs: 16 bytes, version 7, variant `10`. The adapter gives the lower-case canonical text at
+  every edge. The actor id is version 7 too (the owner's choice): the account's creation time
+  stays inside the tombstone's id. An INTEGER key is allowed only where nothing references it and
+  it never leaves the cell; `schedule_revision` keeps `seq` for order, every reference uses its
+  `id`, and a copy between cells keeps the order by inserting in `seq` order.
+
+```mermaid
+%%{init: {"theme":"base","themeVariables":{"fontFamily":"Inter, ui-sans-serif, system-ui, sans-serif","lineColor":"#64748b","edgeLabelBackground":"#0f172a","clusterBkg":"#f8fafc","clusterBorder":"#cbd5e1","titleColor":"#0f172a"}}}%%
+flowchart LR
+  P["Person, home in bd"]:::blue
+  F["MCP front door<br>(stores nothing)"]:::yellow
+  subgraph BD["Cell bd"]
+    H["Account, profile, consents,<br>grants, token hashes,<br>presence rows"]:::green
+  end
+  subgraph EU["Cell eu"]
+    S["Stub: actor id and<br>home region only"]:::amber
+    M["Mosque of eu,<br>its follows and reviews"]:::green
+  end
+  P -->|"sign in, writes"| H
+  P -.->|"public read as a guest"| M
+  H -->|"1. presence row first"| S
+  S -->|"2. then rows abroad"| M
+  F -->|"check token at home"| H
+  F -->|"actor id, client, scopes"| M
+  H -->|"erasure walks the presence rows"| S
+  classDef blue fill:#dbeafe,stroke:#2563eb,color:#1e3a8a
+  classDef green fill:#dcfce7,stroke:#16a34a,color:#14532d
+  classDef yellow fill:#fef9c3,stroke:#ca8a04,color:#713f12
+  classDef amber fill:#fef3c7,stroke:#d97706,color:#78350f
+  linkStyle default stroke:#64748b,color:#f8fafc
+```
+
+Blue is the person, green is data kept in the cell that owns it, amber is the stub (the
+transfer), yellow is the shared MCP entry, which keeps nothing; the dashed line leaves no row.
+
+### 18.3 MCP across cells
+
+One shared MCP entry, a **stateless front door**: one address, one resource identity, one
+metadata document, one list of tools (the same in every cell, because the MCP lookups are
+`same_everywhere`). It stores nothing and has no table here. A grant is the person's
+authorisation, so `mcp_grant`, `mcp_grant_scope`, `mcp_token`, `mcp_input_request` and `mcp_task`
+are `home_only`. The token says which region issued it; how is the open decision on token
+issuing (section 13). A client can therefore see the home region of the person who authorised
+it. On a call, the front door checks the token at home and sends the work to the resource's cell
+with the actor id, the client and the scopes; that cell decides access as for any request
+(policy 10 still applies, also to a guest on the `mcp` channel) and writes its own audit row
+with the stub. `mcp_call` is written in the home cell, or, with no actor, in the cell that
+served it. `mcp_client` is `local`; blocking a client in every cell is an operator's job. The
+resource's cell trusts what the front door tells it, as it trusts honest attributes.
+
+### 18.4 The data dictionary
+
+Every table and every column has a current row in `platform_data_table` and
+`platform_data_dictionary` (both keep history: a change closes the old row with `until` and adds
+a new one). A table states its residency (`home_only`, `local`, `same_everywhere`, `cell_log`),
+its one erasure action, its content owner and its purpose. A column states a category (`none`,
+`pseudonym`, `attached`, `personal`, `sensitive`, `secret_hash`), whose data it is (`none`,
+`actor`, `non_actor`, `any`), a legal class and whether it is published.
+
+- **The legal class is our working assignment.** Under section 29 of the Act the Government
+  classifies data, and its schedule was not read. A published personal column has class
+  `public` and keeps its category; `RESULTS.md` lists those columns.
+- **The migrator checks the dictionary.** After the dry run and again before commit, the
+  verified `residency::check_exec` reads the catalogue and the current dictionary rows and
+  refuses the file if a table or column has no row, or a row breaks a rule: an actor foreign key
+  that is not a pseudonym; a published column whose class is not public; personal data in a
+  permanent table; `attached` data in a permanent table whose actor columns cannot all be
+  released; a fixed actor column with no release path; a `home_only` table without its home
+  trigger. A new column therefore ships with its dictionary row in the same file.
+- **Values that a law owns** (lawful bases, purposes, refusal grounds, request kinds, transfer
+  mechanisms, jurisdictions with their response days, legal classes) are rows of lookup tables,
+  never a CHECK list or trigger text, because the law is still moving.
+- **Free text** (`subject` `any`) can name anyone. Nothing finds a person inside free text; an
+  erasure request must name the rows. An edit leaves no older copy: no history, revision or
+  event table copies those texts. `last_error` columns are free text of this kind, erased by
+  setting them to NULL.
+- **People who are not actors** (staff names, program speakers) are data subjects too, living or
+  dead, as the Act defines them. They are found by `subject_row_id` in a privacy request.
+
+### 18.5 Erasure
+
+The verified model (`core/src/erasure.rs`) fixes the order, and the adapter
+(`adapters/sqlite/src/erasure.rs`) derives each step from the dictionary, not from a list in
+code:
+
+1. **revoke** active grants, attributes and MCP grants, and withdraw pending requests;
+2. **delete** the person's own content: every row of a `delete_row` table that names them, or
+   leads to a row that does, through foreign keys;
+3. **mark**: set `identity_actor.erased_at` once (a trigger refuses a second value) and write
+   one row of `privacy_erasure_ledger`;
+4. **release**: every remaining column that names the person is re-pointed to the one seeded
+   erased actor. A `_release` trigger allows exactly that change, only when the old actor has
+   `erased_at` set, and nothing else in the row changes. This covers ids that may be an actor
+   with no foreign key (`platform_audit_log.resource_id`, `access_decision_log.resource_id`,
+   `access_resource_attribute.resource_id`, `platform_domain_event.aggregate_id`). An old id from
+   the legacy system is found through `platform_legacy_id_map`.
+
+What remains is the tombstone (`identity_actor`: id, kind, `erased_at`) and the ledger row. The
+core proves that after the steps no row names the person, that other rows are unchanged, that
+permanent rows are kept, that two runs equal one, that a stopped run is finished by running again,
+and that restoring a backup and replaying the ledger gives a clean cell. The runner does the
+same on SQLite: one actor in every table, erasure, a scan for zero, permanent row counts
+unchanged, a backup taken first (`VACUUM INTO`), restored and replayed.
+
+**Across cells**, revocation and release run in the home cell and then in every cell that the
+presence rows name. The protocol model proves that this reaches every stub when the presence
+row is written first, and shows that a stub written before its presence row is missed. The
+runner runs two cells and shows both: the walk erases the stub, and the wrong order leaves the
+person in the other cell.
+
+### 18.6 What stays outside the schema
+
+| What | Who |
+|---|---|
+| Routing a request to the right cell, and a person to the home cell at sign-in (a regional address, or a global locator of salted hashes, which is itself a transfer) | application |
+| Fan-out reads across cells and merging their results | application |
+| Trust between cells for a sign-in made at home | application |
+| Carrying a suspension and an erasure to every stub along the presence rows (a suspension set at home is not seen abroad until then: it fails open there) | application |
+| Showing a reviewer's name by asking the home cell (the mosque's cell keeps no copy of a name) | application |
+| The sign-in provider's own tables in each cell | application |
+| Erasing files in storage, projections, caches and backups (the ledger replay covers restored backups of this database) | operator |
+| Hosting each cell inside its region | operator |
+| Blocking an MCP client in every cell | operator |
+| Contracts for transfers, and the basis of each stub | lawyer |
+| Notices and consent wording | lawyer |
+| Breach notification to the authority | operator, lawyer |
+| A data protection officer | operator |
+| The retention values (`privacy_retention` holds them; no value is chosen here) | lawyer |
+| Children's data (the Act defines a child as under 18) | lawyer |

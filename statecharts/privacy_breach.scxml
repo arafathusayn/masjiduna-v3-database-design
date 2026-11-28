@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Generated from core/src/lifecycles.rs by the statecharts program. Do not edit by hand. -->
+<!-- Governs privacy_breach.status. Moves: proposal. -->
+<scxml xmlns="http://www.w3.org/2005/07/scxml" version="1.0" initial="detected">
+  <state id="detected">
+    <transition event="assess" target="assessed"/>
+  </state>
+  <state id="assessed">
+    <transition event="notify" target="notified"/>
+    <transition event="close" target="closed"/>
+  </state>
+  <state id="notified">
+    <transition event="close" target="closed"/>
+  </state>
+  <final id="closed"/>
+</scxml>

@@ -33,8 +33,31 @@ fn err_text(r: Result<(), rusqlite::Error>) -> Result<(), String> {
     r.map_err(|e| e.to_string())
 }
 
+/// Row identifiers of the models: kind 0xc for rows, 0xa for actors (1 and 2 live in the test
+/// cell, see fixtures::BASE), 0xb for mosques, 0xd for schedule revisions, 0xe for MCP clients.
 fn uuid(n: u64) -> String {
-    format!("'{n:036}'")
+    fixtures::uid(0xc, n as u32)
+}
+fn actor(n: u64) -> String {
+    fixtures::uid(0xa, n as u32)
+}
+fn mosque(n: u64) -> String {
+    fixtures::uid(0xb, n as u32)
+}
+fn client(n: u64) -> String {
+    fixtures::uid(0xe, n as u32)
+}
+/// Revision n of the schedule model. UUIDv7 identifiers of one cell are made in time order, so
+/// the byte order of the ids is the order of insertion; the model's positions rely on that.
+/// Revision 0 is no revision: it sorts before every real one.
+fn rev(n: usize) -> String {
+    fixtures::uid(0xd, n as u32)
+}
+fn rev_number(b: &[u8]) -> Result<usize, String> {
+    if b.len() != 16 || b[10..12] != [0, 0xd] {
+        return Err(format!("not a revision id of the model: {b:?}"));
+    }
+    Ok(u32::from_be_bytes([b[12], b[13], b[14], b[15]]) as usize)
 }
 
 // ---------------------------------------------------------------------------------------
@@ -60,7 +83,7 @@ fn fire(conn: &Connection, table: &str, sql: &str) -> Result<(), String> {
     err_text(conn.execute_batch("SAVEPOINT trig"))?;
     let result = (|| -> Result<(), String> {
         for s in fixtures::setup(table) {
-            let mut one = s.to_string();
+            let mut one = fixtures::expand(s);
             for (c, v) in &row {
                 one = one.replace(&format!("{{{c}}}"), v);
             }
@@ -127,14 +150,14 @@ fn index_cases() -> Vec<IndexCase> {
     vec![
         IndexCase {
             name: "one active grant",
-            objects: "stewardship_grant_one_active_uq, stewardship_grant_no_delete",
+            objects: "stewardship_grant_one_active_uq, stewardship_grant_no_delete, stewardship_grant_fixed",
             table: "stewardship_grant",
             pk: "id",
             key: uuid,
-            cols: |a, m, active| vec![("actor_id", format!("'actor-{a}'")), ("mosque_id", m.to_string()), ("revoked_at", opt(!active, 5))],
+            cols: |a, m, active| vec![("actor_id", actor(a)), ("mosque_id", mosque(m)), ("revoked_at", opt(!active, 5))],
             project: one,
             deletable: false,
-            update_only: None,
+            update_only: Some(&["revoked_at"]),
             starts_member: false,
         },
         IndexCase {
@@ -145,10 +168,9 @@ fn index_cases() -> Vec<IndexCase> {
             key: uuid,
             cols: |a, m, pending| {
                 vec![
-                    ("actor_id", format!("'actor-{a}'")),
-                    ("mosque_id", m.to_string()),
+                    ("actor_id", actor(a)),
+                    ("mosque_id", mosque(m)),
                     ("status", if pending { "'pending'" } else { "'approved'" }.to_string()),
-                    ("reason", "'r'".to_string()),
                     ("created_at", "1000".to_string()),
                     ("updated_at", "1000".to_string()),
                 ]
@@ -164,7 +186,7 @@ fn index_cases() -> Vec<IndexCase> {
             table: "directory_mosque_slug",
             pk: "slug",
             key: |n| format!("'slug-{n}'"),
-            cols: |m, _, canonical| vec![("mosque_id", m.to_string()), ("is_canonical", (canonical as i64).to_string()), ("created_at", "1000".to_string())],
+            cols: |m, _, canonical| vec![("mosque_id", mosque(m)), ("is_canonical", (canonical as i64).to_string()), ("created_at", "1000".to_string())],
             project: |m, _, canonical| vec![Row { k1: m, k2: 0, member: canonical }],
             deletable: true,
             update_only: None,
@@ -178,7 +200,7 @@ fn index_cases() -> Vec<IndexCase> {
             key: uuid,
             cols: |m, y, known| {
                 vec![
-                    ("mosque_id", m.to_string()),
+                    ("mosque_id", mosque(m)),
                     ("kind", "'ramadan'".to_string()),
                     ("hijri_year", opt(known, 1440 + y)),
                     ("created_at", "1000".to_string()),
@@ -220,7 +242,7 @@ fn index_cases() -> Vec<IndexCase> {
                 vec![
                     ("epoch", "'e1'".to_string()),
                     ("resource_type", "'mosque'".to_string()),
-                    ("resource_id", "'1'".to_string()),
+                    ("resource_id", mosque(1)),
                     ("public_revision", "1".to_string()),
                     ("operation", "'upsert'".to_string()),
                     ("activation_key", opt(has_key, format!("'key-{a}-{b}'"))),
@@ -237,16 +259,15 @@ fn index_cases() -> Vec<IndexCase> {
             objects: "access_subject_attribute_one_active_uq, access_subject_attribute_no_delete, access_subject_attribute_fixed",
             table: "access_subject_attribute",
             pk: "id",
-            key: |n| n.to_string(),
+            key: uuid,
             cols: |a, v, active| {
                 vec![
-                    ("actor_id", format!("'actor-{a}'")),
+                    ("actor_id", actor(a)),
                     ("attribute", "'suspended'".to_string()),
                     ("value", v.to_string()),
                     ("granted_at", "1000".to_string()),
-                    ("reason", "'r'".to_string()),
                     ("revoked_at", opt(!active, 2000)),
-                    ("revoked_by", opt(!active, "'actor-9'")),
+                    ("revoked_by", opt(!active, actor(9))),
                 ]
             },
             project: one,
@@ -262,8 +283,8 @@ fn index_cases() -> Vec<IndexCase> {
             key: uuid,
             cols: |c, a, active| {
                 vec![
-                    ("client", c.to_string()),
-                    ("actor_id", format!("'actor-{a}'")),
+                    ("client", client(c)),
+                    ("actor_id", actor(a)),
                     ("resource", "'https://mcp.example/mcp'".to_string()),
                     ("granted_at", "1000".to_string()),
                     ("revoked_at", opt(!active, 2000)),
@@ -382,6 +403,14 @@ fn run_index_case(schema: &str, case: &IndexCase) -> Result<usize, String> {
 // ---------------------------------------------------------------------------------------
 // Schedule history.
 // ---------------------------------------------------------------------------------------
+/// History question 2 asked of the engine: the newest revision of the slot up to revision
+/// `upto`, by the byte order of the ids; 0 when there is none.
+fn latest_in_engine(conn: &rusqlite::Connection, slot: u64, upto: usize) -> Result<usize, String> {
+    let sql = format!("SELECT max(id) FROM schedule_revision WHERE slot_id = {} AND id <= {}", uuid(slot), rev(upto));
+    let got: Option<Vec<u8>> = conn.query_row(&sql, [], |r| r.get(0)).map_err(|e| e.to_string())?;
+    got.map(|b| rev_number(&b)).unwrap_or(Ok(0))
+}
+
 fn run_schedule(schema: &str) -> Result<usize, String> {
     let conn = crate::build(schema, None)?;
     let mut rng = Rng(0x5eed_0002);
@@ -403,17 +432,17 @@ fn run_schedule(schema: &str) -> Result<usize, String> {
         match rng.next(7) {
             0 | 1 => {
                 let t = 1000 + step as u64;
-                err_text(conn.execute_batch(&format!("INSERT INTO schedule_revision (slot_id, recorded_at) VALUES ({}, {t})", uuid(slot))))?;
+                let id = rev(revs.len() + 1);
+                err_text(conn.execute_batch(&format!("INSERT INTO schedule_revision (id, slot_id, recorded_at) VALUES ({id}, {}, {t})", uuid(slot))))?;
                 revs.push(Rev { slot, recorded_at: Some(t) });
-                if conn.last_insert_rowid() as usize != revs.len() {
-                    return Err(format!("step {step}: revision id {} but the model expects {}", conn.last_insert_rowid(), revs.len()));
-                }
             }
             2 if !present[slot as usize - 1] => {
                 let predicted = belongs_exec(&revs, slot, pick);
                 let sql = format!(
-                    "INSERT INTO schedule_slot (id, mosque_id, effective_date, current_revision_id, created_at, updated_at) VALUES ({}, {slot}, '2026-03-10', {pick}, 1000, 1000)",
-                    uuid(slot)
+                    "INSERT INTO schedule_slot (id, mosque_id, effective_date, current_revision_id, created_at, updated_at) VALUES ({}, {}, '2026-03-10', {}, 1000, 1000)",
+                    uuid(slot),
+                    mosque(slot),
+                    rev(pick)
                 );
                 let ok = !trigger_refused(conn.execute_batch(&sql), belongs_msg)?;
                 if ok != predicted {
@@ -423,20 +452,20 @@ fn run_schedule(schema: &str) -> Result<usize, String> {
             }
             2 | 3 if present[slot as usize - 1] => {
                 let predicted = belongs_exec(&revs, slot, pick);
-                let sql = format!("UPDATE schedule_slot SET current_revision_id = {pick} WHERE id = {}", uuid(slot));
+                let sql = format!("UPDATE schedule_slot SET current_revision_id = {} WHERE id = {}", rev(pick), uuid(slot));
                 let ok = !trigger_refused(conn.execute_batch(&sql), belongs_msg)?;
                 if ok != predicted {
                     return Err(format!("step {step}: model says pointer change allowed = {predicted}, engine says {ok}"));
                 }
             }
             4 if !revs.is_empty() => {
-                let id = 1 + rng.next(revs.len() as u64);
-                if !trigger_refused(conn.execute_batch(&format!("UPDATE schedule_revision SET reason = 'edited' WHERE id = {id}")), "permanent")? {
+                let id = rev(1 + rng.next(revs.len() as u64) as usize);
+                if !trigger_refused(conn.execute_batch(&format!("UPDATE schedule_revision SET origin = 'import' WHERE id = {id}")), "permanent")? {
                     return Err(format!("step {step}: the engine edited revision {id}"));
                 }
             }
             5 if !revs.is_empty() => {
-                let id = 1 + rng.next(revs.len() as u64);
+                let id = rev(1 + rng.next(revs.len() as u64) as usize);
                 if !trigger_refused(conn.execute_batch(&format!("DELETE FROM schedule_revision WHERE id = {id}")), "permanent")? {
                     return Err(format!("step {step}: the engine deleted revision {id}"));
                 }
@@ -444,9 +473,8 @@ fn run_schedule(schema: &str) -> Result<usize, String> {
             _ => {
                 let upto = rng.next(revs.len() as u64 + 1) as usize;
                 let predicted = latest_exec(&revs, slot, upto);
-                let sql = format!("SELECT coalesce(max(id), 0) FROM schedule_revision WHERE slot_id = {} AND id <= {upto}", uuid(slot));
-                let got: i64 = conn.query_row(&sql, [], |r| r.get(0)).map_err(|e| e.to_string())?;
-                if got as usize != predicted {
+                let got = latest_in_engine(&conn, slot, upto)?;
+                if got != predicted {
                     return Err(format!("step {step}: history answer {got}, model says {predicted}"));
                 }
                 asked.push((slot, upto, predicted));
@@ -456,9 +484,8 @@ fn run_schedule(schema: &str) -> Result<usize, String> {
     }
     // Every history question asked earlier still has the same answer.
     for (slot, upto, answer) in &asked {
-        let sql = format!("SELECT coalesce(max(id), 0) FROM schedule_revision WHERE slot_id = {} AND id <= {upto}", uuid(*slot));
-        let got: i64 = conn.query_row(&sql, [], |r| r.get(0)).map_err(|e| e.to_string())?;
-        if got as usize != *answer || latest_exec(&revs, *slot, *upto) != *answer {
+        let got = latest_in_engine(&conn, *slot, *upto)?;
+        if got != *answer || latest_exec(&revs, *slot, *upto) != *answer {
             return Err(format!("a history answer changed: slot {slot}, up to {upto}, was {answer}, now {got}"));
         }
         compared += 1;
@@ -488,7 +515,7 @@ fn run_ids(schema: &str) -> Result<usize, String> {
     let mut issued: Vec<u64> = Vec::new();
     let mut compared = 0usize;
     let cols = "epoch, resource_type, resource_id, public_revision, operation, created_at";
-    let vals = "'e1', 'mosque', '1', 1, 'upsert', 1000";
+    let vals = format!("'e1', 'mosque', {}, 1, 'upsert', 1000", mosque(1));
     for step in 0..600 {
         match rng.next(5) {
             0 | 1 | 2 => {
@@ -526,11 +553,12 @@ fn run_ids(schema: &str) -> Result<usize, String> {
         }
         compared += 1;
     }
-    // The contrast: a plain INTEGER PRIMARY KEY gives a deleted identifier out again.
+    // The contrast: a plain INTEGER PRIMARY KEY gives a deleted identifier out again. Such keys
+    // are left only on per-cell rows that nothing else names, like the ETL quarantine.
     err_text(conn.execute_batch(
-        "INSERT INTO community_follow (actor_id, mosque_id, created_at) VALUES ('a', 1, 1000), ('a', 2, 1000);
-         DELETE FROM community_follow WHERE id = 2;
-         INSERT INTO community_follow (actor_id, mosque_id, created_at) VALUES ('a', 3, 1000);",
+        "INSERT INTO platform_etl_quarantine (id, source_table, reason, payload, created_at) VALUES (1, 's', 'r', '{}', 1000), (2, 's', 'r', '{}', 1000);
+         DELETE FROM platform_etl_quarantine WHERE id = 2;
+         INSERT INTO platform_etl_quarantine (source_table, reason, payload, created_at) VALUES ('s', 'r', '{}', 1000);",
     ))?;
     if conn.last_insert_rowid() != 2 {
         return Err(format!("expected the plain key to reuse id 2, got {}", conn.last_insert_rowid()));
@@ -541,20 +569,23 @@ fn run_ids(schema: &str) -> Result<usize, String> {
 // ---------------------------------------------------------------------------------------
 // Aggregate revision.
 // ---------------------------------------------------------------------------------------
+/// mosque(1) as bytes, for bound parameters.
+const MOSQUE1: [u8; 16] = [0, 0, 0, 0, 0, 0, 0x70, 0, 0x80, 0, 0, 0x0b, 0, 0, 0, 1];
+
 fn run_revision(schema: &str) -> Result<usize, String> {
     let conn = crate::build(schema, None)?;
     let mut rng = Rng(0x5eed_0004);
-    err_text(conn.execute_batch(
-        "INSERT INTO directory_mosque (id, name, country_code, timezone, content_updated_at, created_at, updated_at) VALUES (1, 'M', 'BD', 'Asia/Dhaka', 1000, 1000, 1000)",
-    ))?;
+    err_text(conn.execute_batch(&format!(
+        "INSERT INTO directory_mosque (id, name, country_code, timezone, content_updated_at, created_at, updated_at) VALUES ({}, 'M', 'BD', 'Asia/Dhaka', 1000, 1000, 1000)", mosque(1)
+    )))?;
     let mut stored: u64 = 1;
     for step in 0..500 {
         let expected = stored + rng.next(3) - 1;
         let (next, wins) = command_exec(stored, expected);
         let changed = conn
-            .execute("UPDATE directory_mosque SET revision = revision + 1 WHERE id = 1 AND revision = ?1", [expected as i64])
+            .execute("UPDATE directory_mosque SET revision = revision + 1 WHERE id = ?1 AND revision = ?2", rusqlite::params![MOSQUE1, expected as i64])
             .map_err(|e| e.to_string())?;
-        let now: i64 = conn.query_row("SELECT revision FROM directory_mosque WHERE id = 1", [], |r| r.get(0)).map_err(|e| e.to_string())?;
+        let now: i64 = conn.query_row("SELECT revision FROM directory_mosque WHERE id = ?1", [MOSQUE1], |r| r.get(0)).map_err(|e| e.to_string())?;
         if (changed == 1) != wins || now as u64 != next {
             return Err(format!("step {step}: expected revision {expected}: engine changed {changed} row and holds {now}; the model says win = {wins}, revision {next}"));
         }
@@ -574,7 +605,9 @@ enum Expect {
     AllowList,
     Gate,
     Ledger,
-    /// A refusal that is none of the three: never an expected result.
+    /// Refused by the verified dictionary check.
+    Dictionary,
+    /// A refusal that is none of the four: never an expected result.
     Other,
 }
 
@@ -584,6 +617,7 @@ fn landed(r: &Result<Vec<u64>, Refusal>) -> Expect {
         Err(e) if e.0.contains("refused by the allow-list") => Expect::AllowList,
         Err(e) if e.0.contains("the verified gate refused") => Expect::Gate,
         Err(e) if e.0.contains("the migration files and the ledger disagree") => Expect::Ledger,
+        Err(e) if e.0.contains("the dictionary check refused") => Expect::Dictionary,
         Err(_) => Expect::Other,
     }
 }
@@ -631,8 +665,32 @@ fn run_migrations(dir: &str, later: &str) -> Result<usize, String> {
     // Through the whole migrator: allow-list, gate on a scratch copy, real run, gate, ledger.
     let cases: Vec<(&str, String, Expect)> = vec![
         ("the example file as the next version", later_text.clone(), Expect::Accepted),
-        ("a nullable new column", "ALTER TABLE directory_mosque ADD COLUMN accessibility_note TEXT;".into(), Expect::Accepted),
-        ("a new table", "CREATE TABLE community_poll (id INTEGER PRIMARY KEY, mosque_id INTEGER NOT NULL REFERENCES directory_mosque (id) ON DELETE RESTRICT) STRICT;".into(), Expect::Accepted),
+        (
+            "a nullable new column with its dictionary row",
+            "ALTER TABLE directory_mosque ADD COLUMN accessibility_note TEXT; INSERT INTO platform_data_dictionary (table_name, column_name, category, subject, legal_class, since) VALUES ('directory_mosque', 'accessibility_note', 'none', 'none', 'public', 2000);".into(),
+            Expect::Accepted,
+        ),
+        ("a new table with its dictionary rows", "CREATE TABLE community_poll (id BLOB PRIMARY KEY NOT NULL, mosque_id BLOB NOT NULL REFERENCES directory_mosque (id) ON DELETE RESTRICT) STRICT; CREATE INDEX community_poll_mosque_ix ON community_poll (mosque_id); INSERT INTO platform_data_table (table_name, residency, erasure, content_owner, since) VALUES ('community_poll', 'local', 'keep', 'mosque', 2000); INSERT INTO platform_data_dictionary (table_name, column_name, category, subject, legal_class, since) VALUES ('community_poll', 'id', 'none', 'none', 'public', 2000), ('community_poll', 'mosque_id', 'none', 'none', 'public', 2000);".into(), Expect::Accepted),
+        // The dictionary check: a column or a table with no row, and rows that break a rule.
+        ("a new column with no dictionary row", "ALTER TABLE directory_mosque ADD COLUMN accessibility_note TEXT;".into(), Expect::Dictionary),
+        ("a new table with no dictionary rows", "CREATE TABLE community_poll (id BLOB PRIMARY KEY NOT NULL, mosque_id BLOB NOT NULL REFERENCES directory_mosque (id) ON DELETE RESTRICT) STRICT; CREATE INDEX community_poll_mosque_ix ON community_poll (mosque_id); ".into(), Expect::Dictionary),
+        (
+            "a personal column in a permanent table",
+            "ALTER TABLE directory_mosque ADD COLUMN founder_name TEXT; INSERT INTO platform_data_dictionary (table_name, column_name, category, subject, legal_class, since) VALUES ('directory_mosque', 'founder_name', 'personal', 'non_actor', 'confidential', 2000);".into(),
+            Expect::Dictionary,
+        ),
+        (
+            "a home-only table without its home-only trigger",
+            "CREATE TABLE identity_actor_badge (actor_id BLOB PRIMARY KEY NOT NULL REFERENCES identity_actor (id) ON DELETE RESTRICT) STRICT; \
+             INSERT INTO platform_data_table (table_name, residency, erasure, content_owner, since) VALUES ('identity_actor_badge', 'home_only', 'delete_row', 'person', 2000); INSERT INTO platform_data_dictionary (table_name, column_name, category, subject, legal_class, since) VALUES ('identity_actor_badge', 'actor_id', 'pseudonym', 'actor', 'confidential', 2000);".into(),
+            Expect::Dictionary,
+        ),
+        (
+            "an actor key that is not a pseudonym",
+            "ALTER TABLE community_event ADD COLUMN host_actor_id BLOB REFERENCES identity_actor (id) ON DELETE RESTRICT; CREATE INDEX community_event_host_ix ON community_event (host_actor_id); \
+             INSERT INTO platform_data_dictionary (table_name, column_name, category, subject, legal_class, since) VALUES ('community_event', 'host_actor_id', 'none', 'none', 'public', 2000);".into(),
+            Expect::Dictionary,
+        ),
         ("a new non-unique index", "CREATE INDEX community_event_title_ix ON community_event (title);".into(), Expect::Accepted),
         ("a closed set widened in place", widen.into(), Expect::Accepted),
         ("DROP TABLE", "DROP TABLE platform_schema_deprecation;".into(), Expect::AllowList),
@@ -662,7 +720,10 @@ fn run_migrations(dir: &str, later: &str) -> Result<usize, String> {
 
     // The verified gate alone, on a scratch copy, with no allow-list in front of it.
     let not_in_table = "CREATE TABLE community_probe (id INTEGER PRIMARY KEY, kind TEXT NOT NULL, \
-                        CONSTRAINT community_probe_kind_banned CHECK (kind NOT IN ('spam', 'scam'))) STRICT;";
+                        CONSTRAINT community_probe_kind_banned CHECK (kind NOT IN ('spam', 'scam'))) STRICT; \
+                        INSERT INTO platform_data_table (table_name, residency, erasure, content_owner, since) VALUES ('community_probe', 'local', 'keep', 'mosque', 2000); \
+                        INSERT INTO platform_data_dictionary (table_name, column_name, category, subject, legal_class, since) VALUES \
+                        ('community_probe', 'id', 'none', 'none', 'public', 2000), ('community_probe', 'kind', 'none', 'none', 'public', 2000);";
     let base = migrated(dir, None)?;
     let with_probe = migrated(dir, Some(not_in_table))?;
     let rebuild = rebuild_with_required_column(&base, "platform_schema_deprecation")?;
@@ -727,15 +788,17 @@ fn run_migrations(dir: &str, later: &str) -> Result<usize, String> {
     // Every row that was valid before the example migration is still accepted after it.
     let old_conn = crate::build(dir, None)?;
     let new_conn = crate::build(dir, Some(later))?;
+    let new_bare = crate::build_unprovisioned(dir, Some(later))?;
     let tables = masjiduna_sqlite::schema::table_names(&old_conn)?;
     for t in &tables {
+        let new_conn = if fixtures::UNPROVISIONED.contains(&t.as_str()) { &new_bare } else { &new_conn };
         let template = fixtures::template(t).ok_or_else(|| format!("no template row for {t}"))?;
         let row = fixtures::pairs(&fixtures::expand(template), ";")?;
         let names: Vec<&str> = row.iter().map(|(c, _)| c.as_str()).collect();
         let vals: Vec<&str> = row.iter().map(|(_, v)| v.as_str()).collect();
         let mut sql = String::from("SAVEPOINT old_row; ");
         for s in fixtures::setup(t) {
-            let mut one = s.to_string();
+            let mut one = fixtures::expand(s);
             for (c, v) in &row {
                 one = one.replace(&format!("{{{c}}}"), v);
             }
@@ -761,7 +824,7 @@ pub fn run_all(schema: &str, later: &str) -> Result<Vec<ModelResult>, String> {
     });
     out.push(ModelResult {
         name: "identifiers are never reused",
-        objects: "AUTOINCREMENT on platform_public_change; plain key on community_follow as the contrast",
+        objects: "AUTOINCREMENT on platform_public_change; plain key on platform_etl_quarantine as the contrast",
         result: run_ids(schema),
     });
     out.push(ModelResult { name: "aggregate revision check", objects: "directory_mosque.revision", result: run_revision(schema) });
@@ -769,6 +832,26 @@ pub fn run_all(schema: &str, later: &str) -> Result<Vec<ModelResult>, String> {
         name: "access decisions",
         objects: "the access tables, the launch policies of 0002, the policy loader and abac::decide_exec",
         result: crate::build(schema, None).and_then(|c| crate::scenarios::run_access(&c)),
+    });
+    out.push(ModelResult {
+        name: "mosque residency",
+        objects: "directory_mosque_region_insert, directory_mosque_region_country, platform_region_country, platform_cell",
+        result: crate::cells::run_mosque_residency(schema),
+    });
+    out.push(ModelResult {
+        name: "home-only tables",
+        objects: "every _home trigger: a home actor, a stub, no residency, no cell row",
+        result: crate::cells::run_home_only(schema),
+    });
+    out.push(ModelResult {
+        name: "erasure, backup, restore and replay",
+        objects: "the dictionary's erasure plan (adapter erasure.rs), the _release triggers, privacy_erasure_ledger, identity_actor_erased_once",
+        result: crate::cells::run_erasure(schema),
+    });
+    out.push(ModelResult {
+        name: "two cells",
+        objects: "fleet_check_exec, identity_actor_presence, its consent trigger, stubs, the home-only triggers, the presence walk, the wrong order",
+        result: crate::cells::run_two_cells(schema),
     });
     out.push(ModelResult {
         name: "migrations through the migrator",

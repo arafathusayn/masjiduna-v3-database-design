@@ -20,6 +20,8 @@ pub enum Allowed {
 
 /// The ledger table. Only the runner writes it.
 pub const LEDGER: &str = "platform_schema_migration";
+/// The one row that says which region a database is. Only the runner writes it.
+pub const CELL: &str = "platform_cell";
 
 fn word_at(t: &[Tok], i: usize) -> String {
     t.get(i).map(|x| x.text.to_ascii_uppercase()).unwrap_or_default()
@@ -144,6 +146,9 @@ pub fn classify(st: &Statement) -> Result<Allowed, String> {
             let table = name_at(t, 2, "INSERT INTO")?;
             if table.eq_ignore_ascii_case(LEDGER) {
                 return Err(format!("INSERT INTO {LEDGER} is not allowed; only the runner writes the ledger"));
+            }
+            if table.eq_ignore_ascii_case(CELL) {
+                return Err(format!("INSERT INTO {CELL} is not allowed; only the runner provisions a cell"));
             }
             for w in t.windows(2) {
                 if is_word(&w[0], "ON") && is_word(&w[1], "CONFLICT") {

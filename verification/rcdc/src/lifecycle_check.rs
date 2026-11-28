@@ -54,7 +54,7 @@ fn row_in(lc: &LoadedLifecycle, state: usize) -> Result<Vec<(String, String)>, S
 
 fn setup(conn: &Connection, table: &str, row: &[(String, String)]) -> Result<(), String> {
     for s in fixtures::setup(table) {
-        let mut one = s.to_string();
+        let mut one = fixtures::expand(s);
         for (c, v) in row {
             one = one.replace(&format!("{{{c}}}"), v);
         }

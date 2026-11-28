@@ -49,8 +49,19 @@ step.
   real row, and must refuse with their own message.
 - **Models.** Each verified model is run on the same inputs as SQLite and must agree: the
   additive gate and the allow-list (migration cases that include drops, renames, `PRAGMA`,
-  `INSERT OR REPLACE` and a trigger that deletes), the ledger, the access decision on the launch policies, revisions,
+  `INSERT OR REPLACE` and a trigger that deletes), the verified data dictionary check in the
+  migrator (a column or table with no row, and rows that break a rule), the ledger, the access
+  decision on the launch policies (with the cross-cell scenarios: a guest read abroad, a stub, an
+  MCP guest, a home-cell token and role, and the suspension that fails open abroad), revisions,
   partial unique indexes and coupled columns.
+- **Regions.** Mosque residency (a country of this cell, of another cell, with no row, and no
+  cell row); every `home_only` table with a home actor, a stub, an actor with no residency and a
+  database with no cell row; the erasure plan of the dictionary on one actor filled into every
+  table, then a scan for zero, permanent row counts unchanged, a second run that changes nothing,
+  and a backup taken first (`VACUUM INTO`), restored and replayed from the ledger; two cells side
+  by side, with the verified fleet rule on both ledgers, a stub refusing the person's home rows,
+  the presence walk erasing the stub, and the wrong order (a stub with no presence row) shown to
+  leave the person in the other cell, so the test is known to be able to fail.
 - **REPLACE.** Every table that keeps its rows is tried with `INSERT OR REPLACE` over a kept row
   and must refuse. A contrast run without `recursive_triggers` must show the row replaced, so the
   test is known to be able to fail.
@@ -59,9 +70,13 @@ step.
   pair tried as an UPDATE, and an INSERT tried in every state, judged by the verified
   `conforms_exec` and `insert_conforms_exec`. Then the six places of each lifecycle are compared
   (`database-design.md`, section 15).
-- **Type rules** over the built schema (`database-design.md`, section 15), and two foreign key
-  rules: every foreign key is ON DELETE RESTRICT, and its columns lead the primary key or an
-  index without a WHERE (`database-design.md`, section 4).
+- **Type rules** over the built schema (`database-design.md`, section 15), and the foreign key
+  rules: every foreign key is ON DELETE RESTRICT, its columns lead the primary key or an index
+  without a WHERE (`database-design.md`, section 4), and a foreign key column has the type of
+  the column it names. Region rules: an INTEGER key is allowed only when nothing references it
+  and it never leaves the cell; a law-owned value is a row of its lookup, never a CHECK list; a
+  `same_everywhere` table names no actor but the seeded ones. `RESULTS.md` lists the published
+  columns that hold personal or sensitive data.
 
 ## What "100% coverage" means
 
@@ -83,8 +98,12 @@ A check is only as good as what it trusts. These are not verified here:
 - `xmllint` (libxml2) and the W3C schema files, copied unchanged.
 - The adapter code outside the core: the SQL splitter, the allow-list, the schema reader that
   turns `sqlite_schema` into the core's `Table` values, the connection opener, and the SQL reads
-  of the policy and lifecycle sources. The gate is verified; that it is fed the true schema rests
-  on the schema reader, which the models of step 8 test but do not prove.
+  of the policy and lifecycle sources, the dictionary reader and the erasure plan
+  (`adapters/sqlite/src/dictionary.rs`, `erasure.rs`). The gate and the dictionary check are
+  verified; that they are fed the true schema and the true dictionary rests on the readers, which
+  the models of step 8 test but do not prove. The erasure order is verified; that the SQL of the
+  plan follows it is tested on the engine, not proven.
+- That each column of the data dictionary is classified correctly. People must read it.
 - The `rcdc` runner and the `verify` program, which are ordinary Rust. The verdicts come from
   verified functions; the rows they judge come from the runner.
 - The parser's reading of a decision is checked against the engine only on the rows that ran.
@@ -100,6 +119,10 @@ The verified gate proves that a migration only adds to the shape of the schema: 
 or rule is dropped, renamed, narrowed or changed. It does not judge the rows that a migration
 inserts. A migration can insert a wrong policy, and the gate admits it. The launch policies in
 `0002_launch_access_policies.sql` are reviewed by people.
+
+The presence and erasure models prove properties of two cells and of one actor. That the
+application walks every presence row, in every cell, is outside them. No test here judges
+whether a deployment meets a data protection law.
 
 ## RC/DC
 

@@ -84,10 +84,11 @@ pub fn read_ledger(conn: &Connection) -> Result<Vec<Entry>, String> {
 }
 
 fn schema_of(conn: &Connection, names: &mut Interner) -> Result<Schema, String> {
-    Ok(Schema { tables: read_schema(conn, names)?, names: table_names(conn)? })
+    Ok(Schema { tables: read_schema(conn, names)?, names: table_names(conn)?, dictionary: crate::dictionary::read(conn)? })
 }
 
-/// A scratch in-memory database with the same durable schema as `base`, and no rows.
+/// A scratch in-memory database with the same durable schema as `base`, and no rows but the
+/// current rows of the data dictionary, which the dictionary check reads.
 pub fn scratch_copy(base: &Connection) -> Result<Connection, Refusal> {
     let e = |e: rusqlite::Error| Refusal(e.to_string());
     let skip = non_durable_tables(base).map_err(Refusal)?;
@@ -103,6 +104,7 @@ pub fn scratch_copy(base: &Connection) -> Result<Connection, Refusal> {
         }
         scratch.execute_batch(&sql).map_err(|x| Refusal(format!("scratch replay of {name}: {x}")))?;
     }
+    crate::dictionary::copy_rows(base, &scratch).map_err(Refusal)?;
     Ok(scratch)
 }
 
@@ -221,4 +223,29 @@ pub fn migrate_files(conn: &mut Connection, files: &[MigrationFile]) -> Result<V
 pub fn migrate(conn: &mut Connection, dir: &Path) -> Result<Vec<u64>, Refusal> {
     let files = load_dir(dir)?;
     migrate_files(conn, &files)
+}
+
+/// Says which region this database is: writes the one platform_cell row. Only the runner writes
+/// it, and only once (the row's triggers refuse a change). The region must be a row of
+/// platform_region that is not retired.
+pub fn provision(conn: &Connection, region: &str, now_ms: i64) -> Result<(), Refusal> {
+    let known: i64 = conn
+        .query_row("SELECT count(*) FROM platform_region WHERE code = ?1 AND retired_at IS NULL", [region], |r| r.get(0))
+        .map_err(|e| Refusal(format!("provision: {e}")))?;
+    if known != 1 {
+        return Err(Refusal(format!("provision: {region} is not a current region")));
+    }
+    let existing: Option<String> = conn
+        .query_row("SELECT region FROM platform_cell WHERE id = 1", [], |r| r.get(0))
+        .map(Some)
+        .or_else(|e| if e == rusqlite::Error::QueryReturnedNoRows { Ok(None) } else { Err(e) })
+        .map_err(|e| Refusal(format!("provision: {e}")))?;
+    match existing {
+        Some(r) if r == region => Ok(()),
+        Some(r) => Err(Refusal(format!("provision: this database is already the cell of {r}"))),
+        None => conn
+            .execute("INSERT INTO platform_cell (id, region, provisioned_at) VALUES (1, ?1, ?2)", rusqlite::params![region, now_ms])
+            .map(|_| ())
+            .map_err(|e| Refusal(format!("provision: {e}"))),
+    }
 }

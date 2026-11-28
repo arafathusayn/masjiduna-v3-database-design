@@ -1468,6 +1468,402 @@ pub proof fn theorem_mcp_task_status_codes(x: McpTaskStatus, s: Seq<char>)
     assert("failed"@.len() != "cancelled"@.len());
 }
 
+/// `privacy_request.status`. Moves: proposal.
+#[derive(Clone, Copy)]
+pub enum PrivacyRequestStatus {
+    Received,
+    Verified,
+    InProgress,
+    Completed,
+    Refused,
+    Withdrawn,
+}
+
+impl PrivacyRequestStatus {
+    pub open spec fn index_spec(self) -> nat {
+        match self {
+            PrivacyRequestStatus::Received => 0,
+            PrivacyRequestStatus::Verified => 1,
+            PrivacyRequestStatus::InProgress => 2,
+            PrivacyRequestStatus::Completed => 3,
+            PrivacyRequestStatus::Refused => 4,
+            PrivacyRequestStatus::Withdrawn => 5,
+        }
+    }
+
+    pub fn index(self) -> (r: usize)
+        ensures
+            r as nat == self.index_spec(),
+    {
+        match self {
+            PrivacyRequestStatus::Received => 0,
+            PrivacyRequestStatus::Verified => 1,
+            PrivacyRequestStatus::InProgress => 2,
+            PrivacyRequestStatus::Completed => 3,
+            PrivacyRequestStatus::Refused => 4,
+            PrivacyRequestStatus::Withdrawn => 5,
+        }
+    }
+
+    pub fn from_index(i: usize) -> (r: Option<Self>)
+        ensures
+            r matches Some(x) ==> x.index_spec() == i as nat,
+            r is None <==> i >= 6,
+    {
+        if i == 0 {
+            Some(PrivacyRequestStatus::Received)
+        } else if i == 1 {
+            Some(PrivacyRequestStatus::Verified)
+        } else if i == 2 {
+            Some(PrivacyRequestStatus::InProgress)
+        } else if i == 3 {
+            Some(PrivacyRequestStatus::Completed)
+        } else if i == 4 {
+            Some(PrivacyRequestStatus::Refused)
+        } else if i == 5 {
+            Some(PrivacyRequestStatus::Withdrawn)
+        } else {
+            None
+        }
+    }
+
+    pub open spec fn code_spec(self) -> Seq<char> {
+        match self {
+            PrivacyRequestStatus::Received => "received"@,
+            PrivacyRequestStatus::Verified => "verified"@,
+            PrivacyRequestStatus::InProgress => "in_progress"@,
+            PrivacyRequestStatus::Completed => "completed"@,
+            PrivacyRequestStatus::Refused => "refused"@,
+            PrivacyRequestStatus::Withdrawn => "withdrawn"@,
+        }
+    }
+
+    pub fn code(self) -> (r: &'static str)
+        ensures
+            r@ == self.code_spec(),
+    {
+        match self {
+            PrivacyRequestStatus::Received => "received",
+            PrivacyRequestStatus::Verified => "verified",
+            PrivacyRequestStatus::InProgress => "in_progress",
+            PrivacyRequestStatus::Completed => "completed",
+            PrivacyRequestStatus::Refused => "refused",
+            PrivacyRequestStatus::Withdrawn => "withdrawn",
+        }
+    }
+
+    pub open spec fn parse_spec(s: Seq<char>) -> Option<Self> {
+        if s == "received"@ {
+            Some(PrivacyRequestStatus::Received)
+        } else if s == "verified"@ {
+            Some(PrivacyRequestStatus::Verified)
+        } else if s == "in_progress"@ {
+            Some(PrivacyRequestStatus::InProgress)
+        } else if s == "completed"@ {
+            Some(PrivacyRequestStatus::Completed)
+        } else if s == "refused"@ {
+            Some(PrivacyRequestStatus::Refused)
+        } else if s == "withdrawn"@ {
+            Some(PrivacyRequestStatus::Withdrawn)
+        } else {
+            None
+        }
+    }
+
+    pub fn parse(s: &str) -> (r: Option<Self>)
+        ensures
+            r == Self::parse_spec(s@),
+    {
+        if str_eq(s, "received") {
+            Some(PrivacyRequestStatus::Received)
+        } else if str_eq(s, "verified") {
+            Some(PrivacyRequestStatus::Verified)
+        } else if str_eq(s, "in_progress") {
+            Some(PrivacyRequestStatus::InProgress)
+        } else if str_eq(s, "completed") {
+            Some(PrivacyRequestStatus::Completed)
+        } else if str_eq(s, "refused") {
+            Some(PrivacyRequestStatus::Refused)
+        } else if str_eq(s, "withdrawn") {
+            Some(PrivacyRequestStatus::Withdrawn)
+        } else {
+            None
+        }
+    }
+}
+
+/// `code` and `parse` are inverse: parsing a code gives its state back, and a parsed state's
+/// code is the parsed text.
+pub proof fn theorem_privacy_request_status_codes(x: PrivacyRequestStatus, s: Seq<char>)
+    ensures
+        PrivacyRequestStatus::parse_spec(x.code_spec()) == Some(x),
+        PrivacyRequestStatus::parse_spec(s) matches Some(y) ==> y.code_spec() == s,
+{
+    reveal_strlit("received");
+    reveal_strlit("verified");
+    reveal_strlit("in_progress");
+    reveal_strlit("completed");
+    reveal_strlit("refused");
+    reveal_strlit("withdrawn");
+    assert("received"@[0] != "verified"@[0]);
+    assert("received"@.len() != "in_progress"@.len());
+    assert("received"@.len() != "completed"@.len());
+    assert("received"@.len() != "refused"@.len());
+    assert("received"@.len() != "withdrawn"@.len());
+    assert("verified"@.len() != "in_progress"@.len());
+    assert("verified"@.len() != "completed"@.len());
+    assert("verified"@.len() != "refused"@.len());
+    assert("verified"@.len() != "withdrawn"@.len());
+    assert("in_progress"@.len() != "completed"@.len());
+    assert("in_progress"@.len() != "refused"@.len());
+    assert("in_progress"@.len() != "withdrawn"@.len());
+    assert("completed"@.len() != "refused"@.len());
+    assert("completed"@[0] != "withdrawn"@[0]);
+    assert("refused"@.len() != "withdrawn"@.len());
+}
+
+/// `privacy_breach.status`. Moves: proposal.
+#[derive(Clone, Copy)]
+pub enum PrivacyBreachStatus {
+    Detected,
+    Assessed,
+    Notified,
+    Closed,
+}
+
+impl PrivacyBreachStatus {
+    pub open spec fn index_spec(self) -> nat {
+        match self {
+            PrivacyBreachStatus::Detected => 0,
+            PrivacyBreachStatus::Assessed => 1,
+            PrivacyBreachStatus::Notified => 2,
+            PrivacyBreachStatus::Closed => 3,
+        }
+    }
+
+    pub fn index(self) -> (r: usize)
+        ensures
+            r as nat == self.index_spec(),
+    {
+        match self {
+            PrivacyBreachStatus::Detected => 0,
+            PrivacyBreachStatus::Assessed => 1,
+            PrivacyBreachStatus::Notified => 2,
+            PrivacyBreachStatus::Closed => 3,
+        }
+    }
+
+    pub fn from_index(i: usize) -> (r: Option<Self>)
+        ensures
+            r matches Some(x) ==> x.index_spec() == i as nat,
+            r is None <==> i >= 4,
+    {
+        if i == 0 {
+            Some(PrivacyBreachStatus::Detected)
+        } else if i == 1 {
+            Some(PrivacyBreachStatus::Assessed)
+        } else if i == 2 {
+            Some(PrivacyBreachStatus::Notified)
+        } else if i == 3 {
+            Some(PrivacyBreachStatus::Closed)
+        } else {
+            None
+        }
+    }
+
+    pub open spec fn code_spec(self) -> Seq<char> {
+        match self {
+            PrivacyBreachStatus::Detected => "detected"@,
+            PrivacyBreachStatus::Assessed => "assessed"@,
+            PrivacyBreachStatus::Notified => "notified"@,
+            PrivacyBreachStatus::Closed => "closed"@,
+        }
+    }
+
+    pub fn code(self) -> (r: &'static str)
+        ensures
+            r@ == self.code_spec(),
+    {
+        match self {
+            PrivacyBreachStatus::Detected => "detected",
+            PrivacyBreachStatus::Assessed => "assessed",
+            PrivacyBreachStatus::Notified => "notified",
+            PrivacyBreachStatus::Closed => "closed",
+        }
+    }
+
+    pub open spec fn parse_spec(s: Seq<char>) -> Option<Self> {
+        if s == "detected"@ {
+            Some(PrivacyBreachStatus::Detected)
+        } else if s == "assessed"@ {
+            Some(PrivacyBreachStatus::Assessed)
+        } else if s == "notified"@ {
+            Some(PrivacyBreachStatus::Notified)
+        } else if s == "closed"@ {
+            Some(PrivacyBreachStatus::Closed)
+        } else {
+            None
+        }
+    }
+
+    pub fn parse(s: &str) -> (r: Option<Self>)
+        ensures
+            r == Self::parse_spec(s@),
+    {
+        if str_eq(s, "detected") {
+            Some(PrivacyBreachStatus::Detected)
+        } else if str_eq(s, "assessed") {
+            Some(PrivacyBreachStatus::Assessed)
+        } else if str_eq(s, "notified") {
+            Some(PrivacyBreachStatus::Notified)
+        } else if str_eq(s, "closed") {
+            Some(PrivacyBreachStatus::Closed)
+        } else {
+            None
+        }
+    }
+}
+
+/// `code` and `parse` are inverse: parsing a code gives its state back, and a parsed state's
+/// code is the parsed text.
+pub proof fn theorem_privacy_breach_status_codes(x: PrivacyBreachStatus, s: Seq<char>)
+    ensures
+        PrivacyBreachStatus::parse_spec(x.code_spec()) == Some(x),
+        PrivacyBreachStatus::parse_spec(s) matches Some(y) ==> y.code_spec() == s,
+{
+    reveal_strlit("detected");
+    reveal_strlit("assessed");
+    reveal_strlit("notified");
+    reveal_strlit("closed");
+    assert("detected"@[0] != "assessed"@[0]);
+    assert("detected"@[0] != "notified"@[0]);
+    assert("detected"@.len() != "closed"@.len());
+    assert("assessed"@[0] != "notified"@[0]);
+    assert("assessed"@.len() != "closed"@.len());
+    assert("notified"@.len() != "closed"@.len());
+}
+
+/// `privacy_request_step.state`. Moves: proposal.
+#[derive(Clone, Copy)]
+pub enum PrivacyRequestStepState {
+    Pending,
+    Done,
+    Failed,
+    NotApplicable,
+}
+
+impl PrivacyRequestStepState {
+    pub open spec fn index_spec(self) -> nat {
+        match self {
+            PrivacyRequestStepState::Pending => 0,
+            PrivacyRequestStepState::Done => 1,
+            PrivacyRequestStepState::Failed => 2,
+            PrivacyRequestStepState::NotApplicable => 3,
+        }
+    }
+
+    pub fn index(self) -> (r: usize)
+        ensures
+            r as nat == self.index_spec(),
+    {
+        match self {
+            PrivacyRequestStepState::Pending => 0,
+            PrivacyRequestStepState::Done => 1,
+            PrivacyRequestStepState::Failed => 2,
+            PrivacyRequestStepState::NotApplicable => 3,
+        }
+    }
+
+    pub fn from_index(i: usize) -> (r: Option<Self>)
+        ensures
+            r matches Some(x) ==> x.index_spec() == i as nat,
+            r is None <==> i >= 4,
+    {
+        if i == 0 {
+            Some(PrivacyRequestStepState::Pending)
+        } else if i == 1 {
+            Some(PrivacyRequestStepState::Done)
+        } else if i == 2 {
+            Some(PrivacyRequestStepState::Failed)
+        } else if i == 3 {
+            Some(PrivacyRequestStepState::NotApplicable)
+        } else {
+            None
+        }
+    }
+
+    pub open spec fn code_spec(self) -> Seq<char> {
+        match self {
+            PrivacyRequestStepState::Pending => "pending"@,
+            PrivacyRequestStepState::Done => "done"@,
+            PrivacyRequestStepState::Failed => "failed"@,
+            PrivacyRequestStepState::NotApplicable => "not_applicable"@,
+        }
+    }
+
+    pub fn code(self) -> (r: &'static str)
+        ensures
+            r@ == self.code_spec(),
+    {
+        match self {
+            PrivacyRequestStepState::Pending => "pending",
+            PrivacyRequestStepState::Done => "done",
+            PrivacyRequestStepState::Failed => "failed",
+            PrivacyRequestStepState::NotApplicable => "not_applicable",
+        }
+    }
+
+    pub open spec fn parse_spec(s: Seq<char>) -> Option<Self> {
+        if s == "pending"@ {
+            Some(PrivacyRequestStepState::Pending)
+        } else if s == "done"@ {
+            Some(PrivacyRequestStepState::Done)
+        } else if s == "failed"@ {
+            Some(PrivacyRequestStepState::Failed)
+        } else if s == "not_applicable"@ {
+            Some(PrivacyRequestStepState::NotApplicable)
+        } else {
+            None
+        }
+    }
+
+    pub fn parse(s: &str) -> (r: Option<Self>)
+        ensures
+            r == Self::parse_spec(s@),
+    {
+        if str_eq(s, "pending") {
+            Some(PrivacyRequestStepState::Pending)
+        } else if str_eq(s, "done") {
+            Some(PrivacyRequestStepState::Done)
+        } else if str_eq(s, "failed") {
+            Some(PrivacyRequestStepState::Failed)
+        } else if str_eq(s, "not_applicable") {
+            Some(PrivacyRequestStepState::NotApplicable)
+        } else {
+            None
+        }
+    }
+}
+
+/// `code` and `parse` are inverse: parsing a code gives its state back, and a parsed state's
+/// code is the parsed text.
+pub proof fn theorem_privacy_request_step_state_codes(x: PrivacyRequestStepState, s: Seq<char>)
+    ensures
+        PrivacyRequestStepState::parse_spec(x.code_spec()) == Some(x),
+        PrivacyRequestStepState::parse_spec(s) matches Some(y) ==> y.code_spec() == s,
+{
+    reveal_strlit("pending");
+    reveal_strlit("done");
+    reveal_strlit("failed");
+    reveal_strlit("not_applicable");
+    assert("pending"@.len() != "done"@.len());
+    assert("pending"@.len() != "failed"@.len());
+    assert("pending"@.len() != "not_applicable"@.len());
+    assert("done"@.len() != "failed"@.len());
+    assert("done"@.len() != "not_applicable"@.len());
+    assert("failed"@.len() != "not_applicable"@.len());
+}
+
 /// Every status machine of the schema.
 #[derive(Clone, Copy)]
 pub enum Lifecycle {
@@ -1483,12 +1879,15 @@ pub enum Lifecycle {
     PlatformEventDelivery,
     McpInputRequest,
     McpTask,
+    PrivacyRequest,
+    PrivacyBreach,
+    PrivacyRequestStep,
 }
 
 impl Lifecycle {
     pub fn all() -> (r: Vec<Lifecycle>)
         ensures
-            r@.len() == 12,
+            r@.len() == 15,
     {
         let mut v: Vec<Lifecycle> = Vec::new();
         v.push(Lifecycle::DirectoryMosque);
@@ -1503,6 +1902,9 @@ impl Lifecycle {
         v.push(Lifecycle::PlatformEventDelivery);
         v.push(Lifecycle::McpInputRequest);
         v.push(Lifecycle::McpTask);
+        v.push(Lifecycle::PrivacyRequest);
+        v.push(Lifecycle::PrivacyBreach);
+        v.push(Lifecycle::PrivacyRequestStep);
         v
     }
 
@@ -1520,6 +1922,9 @@ impl Lifecycle {
             Lifecycle::PlatformEventDelivery => "platform_event_delivery",
             Lifecycle::McpInputRequest => "mcp_input_request",
             Lifecycle::McpTask => "mcp_task",
+            Lifecycle::PrivacyRequest => "privacy_request",
+            Lifecycle::PrivacyBreach => "privacy_breach",
+            Lifecycle::PrivacyRequestStep => "privacy_request_step",
         }
     }
 
@@ -1537,6 +1942,9 @@ impl Lifecycle {
             Lifecycle::PlatformEventDelivery => "platform_event_delivery",
             Lifecycle::McpInputRequest => "mcp_input_request",
             Lifecycle::McpTask => "mcp_task",
+            Lifecycle::PrivacyRequest => "privacy_request",
+            Lifecycle::PrivacyBreach => "privacy_breach",
+            Lifecycle::PrivacyRequestStep => "privacy_request_step",
         }
     }
 
@@ -1554,6 +1962,9 @@ impl Lifecycle {
             Lifecycle::PlatformEventDelivery => "status",
             Lifecycle::McpInputRequest => "status",
             Lifecycle::McpTask => "status",
+            Lifecycle::PrivacyRequest => "status",
+            Lifecycle::PrivacyBreach => "status",
+            Lifecycle::PrivacyRequestStep => "state",
         }
     }
 
@@ -1572,6 +1983,9 @@ impl Lifecycle {
             Lifecycle::PlatformEventDelivery => "spec",
             Lifecycle::McpInputRequest => "MCP elicitation actions; expire proposal",
             Lifecycle::McpTask => "MCP tasks extension states; moves proposal",
+            Lifecycle::PrivacyRequest => "proposal",
+            Lifecycle::PrivacyBreach => "proposal",
+            Lifecycle::PrivacyRequestStep => "proposal",
         }
     }
 
@@ -1626,6 +2040,18 @@ impl Lifecycle {
                 Some(x) => Some(x.code()),
                 None => None,
             },
+            Lifecycle::PrivacyRequest => match PrivacyRequestStatus::from_index(i) {
+                Some(x) => Some(x.code()),
+                None => None,
+            },
+            Lifecycle::PrivacyBreach => match PrivacyBreachStatus::from_index(i) {
+                Some(x) => Some(x.code()),
+                None => None,
+            },
+            Lifecycle::PrivacyRequestStep => match PrivacyRequestStepState::from_index(i) {
+                Some(x) => Some(x.code()),
+                None => None,
+            },
         }
     }
 
@@ -1677,6 +2103,18 @@ impl Lifecycle {
                 None => None,
             },
             Lifecycle::McpTask => match McpTaskStatus::parse(s) {
+                Some(x) => Some(x.index()),
+                None => None,
+            },
+            Lifecycle::PrivacyRequest => match PrivacyRequestStatus::parse(s) {
+                Some(x) => Some(x.index()),
+                None => None,
+            },
+            Lifecycle::PrivacyBreach => match PrivacyBreachStatus::parse(s) {
+                Some(x) => Some(x.index()),
+                None => None,
+            },
+            Lifecycle::PrivacyRequestStep => match PrivacyRequestStepState::parse(s) {
                 Some(x) => Some(x.index()),
                 None => None,
             },
@@ -1827,6 +2265,45 @@ impl Lifecycle {
                     None
                 }
             },
+            Lifecycle::PrivacyRequest => {
+                if e == 0 {
+                    Some("verify")
+                } else if e == 1 {
+                    Some("refuse")
+                } else if e == 2 {
+                    Some("withdraw")
+                } else if e == 3 {
+                    Some("start")
+                } else if e == 4 {
+                    Some("complete")
+                } else {
+                    None
+                }
+            },
+            Lifecycle::PrivacyBreach => {
+                if e == 0 {
+                    Some("assess")
+                } else if e == 1 {
+                    Some("notify")
+                } else if e == 2 {
+                    Some("close")
+                } else {
+                    None
+                }
+            },
+            Lifecycle::PrivacyRequestStep => {
+                if e == 0 {
+                    Some("finish")
+                } else if e == 1 {
+                    Some("fail")
+                } else if e == 2 {
+                    Some("retry")
+                } else if e == 3 {
+                    Some("skip")
+                } else {
+                    None
+                }
+            },
         }
     }
 
@@ -1927,6 +2404,34 @@ impl Lifecycle {
                 moves.push(Move { from: 1, event: 3, to: 3 });
                 moves.push(Move { from: 1, event: 4, to: 4 });
                 Machine { states: 5, initial: 0, moves }
+            },
+            Lifecycle::PrivacyRequest => {
+                let mut moves: Vec<Move> = Vec::new();
+                moves.push(Move { from: 0, event: 0, to: 1 });
+                moves.push(Move { from: 0, event: 1, to: 4 });
+                moves.push(Move { from: 0, event: 2, to: 5 });
+                moves.push(Move { from: 1, event: 3, to: 2 });
+                moves.push(Move { from: 1, event: 1, to: 4 });
+                moves.push(Move { from: 1, event: 2, to: 5 });
+                moves.push(Move { from: 2, event: 4, to: 3 });
+                moves.push(Move { from: 2, event: 1, to: 4 });
+                Machine { states: 6, initial: 0, moves }
+            },
+            Lifecycle::PrivacyBreach => {
+                let mut moves: Vec<Move> = Vec::new();
+                moves.push(Move { from: 0, event: 0, to: 1 });
+                moves.push(Move { from: 1, event: 1, to: 2 });
+                moves.push(Move { from: 1, event: 2, to: 3 });
+                moves.push(Move { from: 2, event: 2, to: 3 });
+                Machine { states: 4, initial: 0, moves }
+            },
+            Lifecycle::PrivacyRequestStep => {
+                let mut moves: Vec<Move> = Vec::new();
+                moves.push(Move { from: 0, event: 0, to: 1 });
+                moves.push(Move { from: 0, event: 1, to: 2 });
+                moves.push(Move { from: 2, event: 2, to: 0 });
+                moves.push(Move { from: 0, event: 3, to: 3 });
+                Machine { states: 4, initial: 0, moves }
             },
         }
     }

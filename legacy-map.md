@@ -11,7 +11,8 @@ General notes that apply to every table:
 - Old timestamps become INTEGER Unix milliseconds.
 - Old booleans become INTEGER 0 or 1.
 - New prayer times are INTEGER minutes 0..1439 plus a day offset of 0 or 1.
-- `platform_legacy_id_map` (source_table, source_id, target_table, target_id) exists to pair an old id with a new id. It can hold the pair when a new id is a UUID.
+- Every new id is a UUIDv7 in a 16-byte BLOB. `platform_legacy_id_map` (source_table, source_id, target_table, target_id) pairs each old id with its new id. A user's old id is personal data: its map row is deleted when the user is erased, and the old id is how the erasure finds rows of `platform_etl_quarantine`.
+- Each mosque is loaded into the cell of its country's region, and each user into the cell of their home region (`database-design.md`, section 18). Which region an old user belongs to is an open decision.
 - `platform_etl_quarantine` can hold a row that cannot be converted.
 - The new schema has no CASCADE.
 
@@ -27,13 +28,13 @@ General notes that apply to every table:
 
 | Old column | New table.column | Note |
 |---|---|---|
-| id | identity_actor.id | Row with kind = 'user'. The new id equals the Better Auth user id. platform_legacy_id_map can pair old and new ids. |
+| id | identity_actor.id | Row with kind = 'user' and a new UUIDv7. The Better Auth user id goes to identity_actor_login. platform_legacy_id_map pairs old and new ids. |
 | email | not migrated | Held by the auth provider. No email column in the identity context. |
 | password | not migrated | Held by the auth provider. The new schema stores no password. |
 | first_name | unclear: no first-name column | Nearest is identity_profile.display_name. The auth provider may hold a name. |
 | last_name | unclear: no last-name column | Nearest is identity_profile.display_name. The auth provider may hold a name. |
 | profile_image_url | unclear: no profile image column | media_asset has uploaded_by but no link to a profile. The auth provider may hold it. |
-| created_at | identity_actor.created_at | |
+| created_at | identity_actor_account | identity_actor has no created_at: a home-only, deletable account row keeps it. |
 | updated_at | unclear: identity_actor has no updated_at | Nearest is identity_profile.updated_at. |
 
 #### profiles
@@ -53,7 +54,7 @@ General notes that apply to every table:
 
 | Old column | New table.column | Note |
 |---|---|---|
-| id | directory_mosque.id | INTEGER in both. |
+| id | directory_mosque.id | New id is a UUID. platform_legacy_id_map can pair old and new ids. |
 | name | directory_mosque.name | |
 | address | directory_mosque.address | Nullable in the new table. |
 | city | directory_mosque.legacy_city | Free text. directory_mosque.admin_area_id (references directory_admin_area) is the structured place. |
@@ -125,7 +126,7 @@ General notes that apply to every table:
 
 | Old column | New table.column | Note |
 |---|---|---|
-| id | community_follow.id | INTEGER in both. |
+| id | community_follow.id | New id is a UUID. platform_legacy_id_map can pair old and new ids. The follow is loaded into the mosque's cell. |
 | user_id | community_follow.actor_id | |
 | mosque_id | community_follow.mosque_id | |
 | created_at | community_follow.created_at | |

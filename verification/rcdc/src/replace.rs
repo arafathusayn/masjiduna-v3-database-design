@@ -74,11 +74,19 @@ fn unique_keys(conn: &Connection, table: &str) -> Result<Vec<Vec<String>>, Strin
     Ok(keys)
 }
 
-/// Another literal of the same kind: an integer plus 100, or a string with its last character
-/// changed (a digit to the next digit, a letter to another letter).
+/// Another literal of the same kind: an integer plus 100, a blob with its byte 14 changed (an
+/// identifier stays a UUIDv7), or a string with its last character changed (a digit to the next
+/// digit, a letter to another letter).
 fn other(v: &str) -> Result<String, String> {
     if let Ok(n) = v.parse::<i64>() {
         return Ok((n + 100).to_string());
+    }
+    if let Some(hex) = v.strip_prefix("X'").and_then(|x| x.strip_suffix('\'')) {
+        if hex.len() != 32 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(format!("cannot vary the value {v}"));
+        }
+        let byte = u8::from_str_radix(&hex[28..30], 16).map_err(|x| x.to_string())?;
+        return Ok(format!("X'{}{:02x}{}'", &hex[..28], byte.wrapping_add(0x10), &hex[30..]));
     }
     let inner = v.strip_prefix('\'').and_then(|x| x.strip_suffix('\'')).ok_or_else(|| format!("cannot vary the value {v}"))?;
     let mut chars: Vec<char> = inner.chars().collect();
@@ -114,7 +122,7 @@ fn one_table(conn: &Connection, table: &str) -> Result<(), String> {
     conn.execute_batch("SAVEPOINT replace_case").map_err(e)?;
     let result = (|| -> Result<(), String> {
         for s in fixtures::setup(table) {
-            let mut one = s.to_string();
+            let mut one = fixtures::expand(s);
             for (c, v) in &first {
                 one = one.replace(&format!("{{{c}}}"), v);
             }
@@ -173,6 +181,12 @@ fn one_table(conn: &Connection, table: &str) -> Result<(), String> {
                 }
             }
         }
+        if second.is_none() && fixtures::ONE_ROW.contains(&table) {
+            // A one-row table: there is no other row to replace onto. The engine must say so with
+            // the table's one-row CHECK, and with nothing else.
+            let want = format!("CHECK constraint failed: {table}_one_row");
+            return if last_err == want { Ok(()) } else { Err(format!("a second row was refused for another reason: {last_err}")) };
+        }
         let second = second.ok_or_else(|| format!("no valid second row could be inserted: {last_err}"))?;
         let all: Vec<&String> = keys.iter().flatten().collect();
         let differs = |r: &Row| -> Vec<String> {
@@ -187,7 +201,7 @@ fn one_table(conn: &Connection, table: &str) -> Result<(), String> {
     result
 }
 
-pub fn run(conn: &Connection, schema: &str) -> Result<ReplaceReport, String> {
+pub fn run(conn: &Connection, bare: &Connection, schema: &str) -> Result<ReplaceReport, String> {
     let with_delete: Vec<String> = {
         let mut stmt = conn
             .prepare("SELECT DISTINCT tbl_name FROM sqlite_schema WHERE type = 'trigger' AND sql LIKE '%BEFORE DELETE%' AND sql LIKE '%RAISE%' ORDER BY tbl_name")
@@ -205,7 +219,8 @@ pub fn run(conn: &Connection, schema: &str) -> Result<ReplaceReport, String> {
         let v: Vec<String> = stmt.query_map([], |r| r.get(0)).map_err(e)?.collect::<Result<_, _>>().map_err(e)?;
         v
     };
-    let tables = with_delete.iter().map(|t| (t.clone(), one_table(conn, t))).collect();
+    let on = |t: &str| if fixtures::UNPROVISIONED.contains(&t) { bare } else { conn };
+    let tables = with_delete.iter().map(|t| (t.clone(), one_table(on(t), t))).collect();
     Ok(ReplaceReport { tables, deletable, contrast: contrast(schema) })
 }
 
@@ -281,7 +296,7 @@ fn fixed_one(conn: &Connection, table: &str, fixed: &[String], all_refused: bool
     conn.execute_batch("SAVEPOINT fixed_case").map_err(e)?;
     let result = (|| -> Result<usize, String> {
         for s in fixtures::setup(table) {
-            let mut one = s.to_string();
+            let mut one = fixtures::expand(s);
             for (c, v) in &row {
                 one = one.replace(&format!("{{{c}}}"), v);
             }

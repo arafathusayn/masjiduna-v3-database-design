@@ -172,6 +172,108 @@ const MUTANTS_LIST: &[Mutant] = &[
         from: "        marks.push(false);",
         to: "        marks.push(true);",
     },
+    Mutant {
+        name: "residency_skips_dictionary_row",
+        file: "residency.rs",
+        from: "    c.described == 1 && (!c.actor_fk",
+        to: "    (!c.actor_fk",
+    },
+    Mutant {
+        name: "residency_actor_key_not_pseudonym",
+        file: "residency.rs",
+        from: "(!c.actor_fk || c.cat == CAT_PSEUDONYM) && (!c.published",
+        to: "(!c.published",
+    },
+    Mutant {
+        name: "residency_published_any_class",
+        file: "residency.rs",
+        from: "(!c.published || c.public_class) && (!(personal",
+        to: "(!(personal",
+    },
+    Mutant {
+        name: "residency_personal_in_permanent",
+        file: "residency.rs",
+        from: "(!permanent && (erasure == ER_DELETE_ROW",
+        to: "((erasure == ER_DELETE_ROW",
+    },
+    Mutant {
+        name: "residency_free_text_unchecked",
+        file: "residency.rs",
+        from: "(!(personal && c.subj == SUBJ_ANY) || !permanent || c.nullable || !c.fixed) && ",
+        to: "",
+    },
+    Mutant {
+        name: "residency_attached_anywhere",
+        file: "residency.rs",
+        from: "(c.cat != CAT_ATTACHED\n        || erasure == ER_RELEASE) && ",
+        to: "",
+    },
+    Mutant {
+        name: "residency_no_release_path",
+        file: "residency.rs",
+        from: " && (!release_needed || c.release || !c.fixed)",
+        to: "",
+    },
+    Mutant {
+        name: "residency_home_trigger_one_way",
+        file: "residency.rs",
+        from: "((t.residency == RES_HOME_ONLY) == t.home_trigger)",
+        to: "(t.residency != RES_HOME_ONLY || t.home_trigger)",
+    },
+    Mutant {
+        name: "erasure_release_without_erased_at",
+        file: "erasure.rs",
+        from: "    if db.erased.contains(s) {\n        Db { rows: db.rows.map_values(|r: Row| release_row(r, s)), ..db }",
+        to: "    if true {\n        Db { rows: db.rows.map_values(|r: Row| release_row(r, s)), ..db }",
+    },
+    Mutant {
+        name: "erasure_delete_skips_personal_value",
+        file: "erasure.rs",
+        from: "    r.deletes && names(r, s)",
+        to: "    r.deletes && r.actors.contains(s)",
+    },
+    Mutant {
+        name: "erasure_release_before_revoke",
+        file: "erasure.rs",
+        from: "        release(mark(delete(revoke(db, s), s), s), s)",
+        to: "        revoke(release(mark(delete(db, s), s), s), s)",
+    },
+    Mutant {
+        name: "erasure_ledger_written_twice",
+        file: "erasure.rs",
+        from: "    if db.erased.contains(s) {\n        db\n    } else {\n        Db { erased: db.erased.insert(s), ledger: db.ledger.push(s), ..db }\n    }",
+        to: "    Db { erased: db.erased.insert(s), ledger: db.ledger.push(s), ..db }",
+    },
+    Mutant {
+        name: "presence_stub_before_presence",
+        file: "presence.rs",
+        from: "    c.presence.contains(a)\n}",
+        to: "    true\n}",
+    },
+    Mutant {
+        name: "presence_walk_skips_other_cell",
+        file: "presence.rs",
+        from: "    if c.presence.contains(a) {\n        Cells { other: erase(c.other, a), ..c }",
+        to: "    if false {\n        Cells { other: erase(c.other, a), ..c }",
+    },
+    Mutant {
+        name: "ids_uuid7_accepts_version_6",
+        file: "ids.rs",
+        from: "    b[6] / 16 == 7 && b[8] / 64 == 2",
+        to: "    b[6] / 16 >= 6 && b[8] / 64 == 2",
+    },
+    Mutant {
+        name: "ids_order_reversed",
+        file: "ids.rs",
+        from: "        a[0] < b[0]\n",
+        to: "        a[0] > b[0]\n",
+    },
+    Mutant {
+        name: "ledger_fleet_skips_a_cell",
+        file: "ledger.rs",
+        from: "            None => {\n                assert(view[c as int] == cells[c as int]@);\n                return false;\n            },",
+        to: "            None => {},",
+    },
 ];
 
 fn fail(step: &str, msg: &str) -> ! {

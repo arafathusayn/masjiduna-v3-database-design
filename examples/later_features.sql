@@ -13,7 +13,7 @@ INSERT INTO directory_facility_kind (code, label) VALUES ('parking', 'Parking');
 -- 3. Website and social links: a new table that points at the root.
 CREATE TABLE directory_mosque_link (
   id          INTEGER PRIMARY KEY,
-  mosque_id   INTEGER NOT NULL REFERENCES directory_mosque (id) ON DELETE RESTRICT,
+  mosque_id   BLOB    NOT NULL REFERENCES directory_mosque (id) ON DELETE RESTRICT,
   kind        TEXT    NOT NULL,
   url         TEXT    NOT NULL,
   created_at  INTEGER NOT NULL,
@@ -38,8 +38,8 @@ CREATE INDEX community_event_category_ix ON community_event (category);
 -- 5. A whole new context (donations) with its own lifecycle: new tables, new triggers on them,
 --    and rows in the lifecycle tables. Nothing existing is touched.
 CREATE TABLE giving_campaign (
-  id            TEXT    PRIMARY KEY NOT NULL,
-  mosque_id     INTEGER NOT NULL REFERENCES directory_mosque (id) ON DELETE RESTRICT,
+  id            BLOB    PRIMARY KEY NOT NULL,
+  mosque_id     BLOB    NOT NULL REFERENCES directory_mosque (id) ON DELETE RESTRICT,
   title         TEXT    NOT NULL,
   goal_minor    INTEGER,
   currency      TEXT    NOT NULL,
@@ -47,7 +47,9 @@ CREATE TABLE giving_campaign (
   revision      INTEGER NOT NULL DEFAULT 1,
   created_at    INTEGER NOT NULL,
   updated_at    INTEGER NOT NULL,
-  CONSTRAINT giving_campaign_id_uuid         CHECK (length(id) = 36),
+  CONSTRAINT giving_campaign_id_uuid_length  CHECK (length(id) = 16),
+  CONSTRAINT giving_campaign_id_uuid_version CHECK (hex(substr(id, 7, 1)) GLOB '7?'),
+  CONSTRAINT giving_campaign_id_uuid_variant CHECK (hex(substr(id, 9, 1)) GLOB '[89AB]?'),
   CONSTRAINT giving_campaign_title_not_blank CHECK (length(trim(title)) > 0),
   CONSTRAINT giving_campaign_goal_min        CHECK (goal_minor > 0),
   CONSTRAINT giving_campaign_currency_length CHECK (length(currency) = 3),
@@ -82,9 +84,65 @@ BEGIN SELECT RAISE(ABORT, 'giving_campaign.status: this move is not in the lifec
 --    existing table, so the rule lives in a new side table keyed by the owner row.
 --    Here: a mosque may record its prayer-hall capacity, which must be at least 1.
 CREATE TABLE directory_mosque_capacity (
-  mosque_id   INTEGER PRIMARY KEY REFERENCES directory_mosque (id) ON DELETE RESTRICT,
+  mosque_id   BLOB    PRIMARY KEY NOT NULL REFERENCES directory_mosque (id) ON DELETE RESTRICT,
   capacity    INTEGER NOT NULL,
   updated_at  INTEGER NOT NULL,
   CONSTRAINT directory_mosque_capacity_min        CHECK (capacity >= 1),
   CONSTRAINT directory_mosque_capacity_updated_ms CHECK (updated_at > 0)
 ) STRICT;
+
+-- The example's own rows of the data dictionary: a migration that adds a table or a column
+-- adds its rows in the same file, or the runner refuses it.
+
+-- The example's own rows of the data dictionary: a migration that adds a table or a column
+-- adds its rows in the same file, or the runner refuses it.
+
+-- The example's own rows of the data dictionary: a migration that adds a table or a column
+-- adds its rows in the same file, or the runner refuses it.
+
+-- The example's own rows of the data dictionary: a migration that adds a table or a column
+-- adds its rows in the same file, or the runner refuses it.
+
+-- The example's own rows of the data dictionary: a migration that adds a table or a column
+-- adds its rows in the same file, or the runner refuses it.
+
+-- The example's own rows of the data dictionary: a migration that adds a table or a column
+-- adds its rows in the same file, or the runner refuses it.
+
+-- The example's own rows of the data dictionary: a migration that adds a table or a column
+-- adds its rows in the same file, or the runner refuses it.
+
+-- The example's own rows of the data dictionary: a migration that adds a table or a column
+-- adds its rows in the same file, or the runner refuses it.
+
+-- The example's own rows of the data dictionary: a migration that adds a table or a column
+-- adds its rows in the same file, or the runner refuses it.
+-- BEGIN data dictionary (generated; one row for each table and each column)
+INSERT INTO platform_data_table (table_name, residency, erasure, content_owner, purpose, since) VALUES
+  ('directory_mosque_link', 'local', 'keep', 'mosque', 'directory', 1764288000000),
+  ('community_event_category', 'same_everywhere', 'keep', 'platform', NULL, 1764288000000),
+  ('giving_campaign', 'local', 'release', 'mosque', 'directory', 1764288000000),
+  ('directory_mosque_capacity', 'local', 'keep', 'mosque', 'directory', 1764288000000);
+INSERT INTO platform_data_dictionary (table_name, column_name, category, subject, legal_class, is_published, note, since) VALUES
+  ('directory_mosque_link', 'id', 'none', 'none', 'public', 1, NULL, 1764288000000),
+  ('directory_mosque_link', 'mosque_id', 'none', 'none', 'public', 1, NULL, 1764288000000),
+  ('directory_mosque_link', 'kind', 'none', 'none', 'public', 1, NULL, 1764288000000),
+  ('directory_mosque_link', 'url', 'none', 'none', 'public', 1, NULL, 1764288000000),
+  ('directory_mosque_link', 'created_at', 'none', 'none', 'public', 1, NULL, 1764288000000),
+  ('community_event_category', 'code', 'none', 'none', 'internal', 0, NULL, 1764288000000),
+  ('community_event_category', 'label', 'none', 'none', 'internal', 0, NULL, 1764288000000),
+  ('community_event_category', 'retired_at', 'none', 'none', 'internal', 0, NULL, 1764288000000),
+  ('giving_campaign', 'id', 'none', 'none', 'public', 1, NULL, 1764288000000),
+  ('giving_campaign', 'mosque_id', 'none', 'none', 'public', 1, NULL, 1764288000000),
+  ('giving_campaign', 'title', 'none', 'none', 'public', 1, NULL, 1764288000000),
+  ('giving_campaign', 'goal_minor', 'none', 'none', 'public', 1, NULL, 1764288000000),
+  ('giving_campaign', 'currency', 'none', 'none', 'public', 1, NULL, 1764288000000),
+  ('giving_campaign', 'status', 'none', 'none', 'public', 1, NULL, 1764288000000),
+  ('giving_campaign', 'revision', 'none', 'none', 'public', 1, NULL, 1764288000000),
+  ('giving_campaign', 'created_at', 'none', 'none', 'public', 1, NULL, 1764288000000),
+  ('giving_campaign', 'updated_at', 'none', 'none', 'public', 1, NULL, 1764288000000),
+  ('directory_mosque_capacity', 'mosque_id', 'none', 'none', 'public', 1, NULL, 1764288000000),
+  ('directory_mosque_capacity', 'capacity', 'none', 'none', 'public', 1, NULL, 1764288000000),
+  ('directory_mosque_capacity', 'updated_at', 'none', 'none', 'public', 1, NULL, 1764288000000),
+  ('community_event', 'category', 'none', 'none', 'public', 1, NULL, 1764288000000);
+-- END data dictionary

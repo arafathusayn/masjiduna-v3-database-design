@@ -206,4 +206,84 @@ pub proof fn witness_plans()
     assert(gap[1].version != 2);
 }
 
+// ---------------------------------------------------------------------------------------
+// The fleet: one ledger for each cell, every cell running the same files. The fleet is
+// consistent when each ledger is a prefix of the same file list. A cell that is behind is still a
+// prefix, so cells are upgraded one at a time; the additive gate is what lets an older cell read
+// what a newer one writes.
+// ---------------------------------------------------------------------------------------
+
+pub open spec fn fleet_ok(files: Seq<Entry>, cells: Seq<Seq<Entry>>) -> bool {
+    files_ok(files) && forall|c: int| 0 <= c < cells.len() ==> ledger_ok(files, #[trigger] cells[c])
+}
+
+pub fn fleet_check_exec(files: &Vec<Entry>, cells: &Vec<Vec<Entry>>) -> (r: bool)
+    ensures
+        r == fleet_ok(files@, cells@.map_values(|l: Vec<Entry>| l@)),
+{
+    let ghost view = cells@.map_values(|l: Vec<Entry>| l@);
+    let mut c: usize = 0;
+    while c < cells.len()
+        invariant
+            0 <= c <= cells.len(),
+            view == cells@.map_values(|l: Vec<Entry>| l@),
+            forall|k: int| 0 <= k < c ==> ledger_ok(files@, #[trigger] view[k]),
+            c > 0 ==> files_ok(files@),
+        decreases cells.len() - c,
+    {
+        match plan_exec(files, &cells[c]) {
+            Some(_) => {},
+            None => {
+                assert(view[c as int] == cells[c as int]@);
+                return false;
+            },
+        }
+        assert(view[c as int] == cells[c as int]@);
+        c += 1;
+    }
+    if cells.len() == 0 {
+        let empty: Vec<Entry> = Vec::new();
+        let ok = plan_exec(files, &empty).is_some();
+        if !ok {
+            assert(ledger_ok(files@, empty@));
+        }
+        return ok;
+    }
+    true
+}
+
+/// Upgrading one cell by its next file keeps the fleet consistent; no other cell changes.
+pub proof fn theorem_upgrade_one_cell(files: Seq<Entry>, cells: Seq<Seq<Entry>>, c: int)
+    requires
+        fleet_ok(files, cells),
+        0 <= c < cells.len(),
+        cells[c].len() < files.len(),
+    ensures
+        fleet_ok(files, cells.update(c, cells[c].push(files[cells[c].len() as int]))),
+{
+    let next = cells.update(c, cells[c].push(files[cells[c].len() as int]));
+    assert(ledger_ok(files, cells[c]));
+    theorem_apply_advances(files, cells[c]);
+    assert forall|k: int| 0 <= k < next.len() implies ledger_ok(files, #[trigger] next[k]) by {
+        if k != c {
+            assert(next[k] == cells[k]);
+        }
+    }
+}
+
+/// Two cells of a consistent fleet never diverge: the shorter ledger is a prefix of the longer.
+pub proof fn theorem_cells_never_diverge(files: Seq<Entry>, cells: Seq<Seq<Entry>>, a: int, b: int, i: int)
+    requires
+        fleet_ok(files, cells),
+        0 <= a < cells.len(),
+        0 <= b < cells.len(),
+        0 <= i < cells[a].len(),
+        i < cells[b].len(),
+    ensures
+        cells[a][i] == cells[b][i],
+{
+    assert(ledger_ok(files, cells[a]));
+    assert(ledger_ok(files, cells[b]));
+}
+
 } // verus!
