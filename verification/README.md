@@ -59,7 +59,9 @@ step.
   pair tried as an UPDATE, and an INSERT tried in every state, judged by the verified
   `conforms_exec` and `insert_conforms_exec`. Then the six places of each lifecycle are compared
   (`database-design.md`, section 15).
-- **Type rules** over the built schema (`database-design.md`, section 15).
+- **Type rules** over the built schema (`database-design.md`, section 15), and two foreign key
+  rules: every foreign key is ON DELETE RESTRICT, and its columns lead the primary key or an
+  index without a WHERE (`database-design.md`, section 4).
 
 ## What "100% coverage" means
 

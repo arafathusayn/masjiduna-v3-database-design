@@ -33,7 +33,7 @@ CREATE TABLE community_event_category (
 ) STRICT;
 INSERT INTO community_event_category (code, label) VALUES ('lecture', 'Lecture'), ('iftar', 'Iftar');
 ALTER TABLE community_event ADD COLUMN category TEXT REFERENCES community_event_category (code) ON DELETE RESTRICT;
-CREATE INDEX community_event_category_ix ON community_event (category) WHERE category IS NOT NULL;
+CREATE INDEX community_event_category_ix ON community_event (category);
 
 -- 5. A whole new context (donations) with its own lifecycle: new tables, new triggers on them,
 --    and rows in the lifecycle tables. Nothing existing is touched.

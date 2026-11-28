@@ -4,18 +4,18 @@ This file is written by the `rcdc` program. Do not edit it by hand.
 
 - Engine: SQLite 3.54.1, the build bundled with the `rusqlite` crate 0.43.0. The application uses the same crate with its bundled build. The migrator and `rcdc` are one Cargo workspace with one `Cargo.lock`, so they link the same build.
 - The database was built by the migrator from the migrations folder, then the example file as the next version.
-- Schema objects read from `sqlite_schema`: 100 tables, 184 indexes, 100 triggers.
-- Decisions: 421 (361 CHECK, 26 partial-index WHERE, 34 trigger WHEN).
-- Conditions: 553. Test rows run on the engine: 1313.
+- Schema objects read from `sqlite_schema`: 100 tables, 202 indexes, 100 triggers.
+- Decisions: 420 (361 CHECK, 25 partial-index WHERE, 34 trigger WHEN).
+- Conditions: 552. Test rows run on the engine: 1311.
 - Result: **PASS**
 
 | Requirement | Covered by two rows | Impossible, proven | Missing |
 |---|---|---|---|
-| Condition changes the outcome (MC/DC) | 553 | 0 | 0 |
-| Condition varies, outcome stays 1 (RC/DC) | 18 | 535 | 0 |
-| Condition varies, outcome stays 0 (RC/DC) | 6 | 547 | 0 |
+| Condition changes the outcome (MC/DC) | 552 | 0 | 0 |
+| Condition varies, outcome stays 1 (RC/DC) | 18 | 534 | 0 |
+| Condition varies, outcome stays 0 (RC/DC) | 6 | 546 | 0 |
 
-Conditions that were also seen with the value NULL: 93 of 553.
+Conditions that were also seen with the value NULL: 93 of 552.
 
 ## Failures
 
@@ -789,7 +789,6 @@ T, F and N are the values TRUE, FALSE and NULL that a condition took in the test
 | directory_mosque_link | `directory_mosque_link_created_ms` | CHECK | 3 | `created_at > 0` | TF | rows 3 and 1 | impossible (proven) | impossible (proven) |
 | community_event_category | `community_event_category_code_start` | CHECK | 2 | `code GLOB '[a-z]*'` | TF | rows 1 and 2 | impossible (proven) | impossible (proven) |
 | community_event_category | `community_event_category_code_chars` | CHECK | 2 | `code NOT GLOB '*[^a-z0-9_]*'` | TF | rows 1 and 2 | impossible (proven) | impossible (proven) |
-| community_event | `community_event_category_ix` | index WHERE | 2 | `category IS NOT NULL` | TF | rows 1 and 2 | impossible (proven) | impossible (proven) |
 | giving_campaign | `giving_campaign_id_uuid` | CHECK | 3 | `length(id) = 36` | TF | rows 2 and 1 | impossible (proven) | impossible (proven) |
 | giving_campaign | `giving_campaign_title_not_blank` | CHECK | 2 | `length(trim(title)) > 0` | TF | rows 1 and 2 | impossible (proven) | impossible (proven) |
 | giving_campaign | `giving_campaign_goal_min` | CHECK | 4 | `goal_minor > 0` | TFN | rows 3 and 1 | impossible (proven) | impossible (proven) |

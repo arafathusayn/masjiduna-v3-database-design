@@ -34,11 +34,11 @@ VERUS_HOME=<folder that holds the verus binary> cargo run --release -p masjiduna
 - The core and the ports depend on no SQLite crate.
 - 12 statecharts equal a fresh generation from the core, and 12 of 12 validate against the W3C
   SCXML 1.0 schema.
-- On SQLite 3.54.1 (bundled with `rusqlite` 0.43.0), over 100 tables, 184 indexes and 100
-  triggers: 421 decisions with 553 conditions, every condition meeting MC/DC and RC/DC (or proven
-  unable to form the pair), from 1313 test rows; 66 unconditional triggers fired; 13 verified
+- On SQLite 3.54.1 (bundled with `rusqlite` 0.43.0), over 100 tables, 202 indexes and 100
+  triggers: 420 decisions with 552 conditions, every condition meeting MC/DC and RC/DC (or proven
+  unable to form the pair), from 1311 test rows; 66 unconditional triggers fired; 13 verified
   models agree with the engine; `INSERT OR REPLACE` refused on 40 tables; 13 lifecycles conform
-  and 12 agree in all six places; no type rule broken.
+  and 12 agree in all six places; no type rule or foreign key rule broken.
 
 `verification/RESULTS.md` has the details. `verification/README.md` says what each check
 trusts and what it does not cover.

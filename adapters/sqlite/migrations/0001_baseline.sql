@@ -29,7 +29,8 @@
 --   * Uniqueness is always a named CREATE UNIQUE INDEX, never UNIQUE inside a table.
 --   * Open value sets are lookup tables. Closed value sets are named CHECK constraints.
 --   * Every foreign key is ON DELETE RESTRICT. There is no CASCADE in this schema.
---   * Every foreign key column is the first column of an index.
+--   * The columns of every foreign key lead the primary key or an index without a WHERE.
+--     rcdc checks both rules on the built schema.
 --   * No secret is stored in clear: no password, access token, refresh token or third-party
 --     credential. A token is stored only as its SHA-256.
 --   * Better Auth generates its own tables in the same file. Nothing here references them.
@@ -269,6 +270,8 @@ CREATE INDEX directory_mosque_submitted_by_ix  ON directory_mosque (submitted_by
 CREATE INDEX directory_mosque_name_locale_ix   ON directory_mosque (name_locale);
 CREATE INDEX directory_mosque_pending_ix       ON directory_mosque (created_at, id) WHERE status = 'pending';
 CREATE INDEX directory_mosque_stale_ix         ON directory_mosque (content_updated_at, id) WHERE status = 'published';
+CREATE INDEX directory_mosque_content_updated_by_ix ON directory_mosque (content_updated_by);
+CREATE INDEX directory_mosque_decided_by_ix ON directory_mosque (decided_by);
 
 -- The name and address of a mosque in another language.
 CREATE TABLE directory_mosque_translation (
@@ -538,6 +541,7 @@ CREATE TABLE schedule_revision (
 ) STRICT;
 CREATE INDEX schedule_revision_slot_ix        ON schedule_revision (slot_id, id);
 CREATE INDEX schedule_revision_predecessor_ix ON schedule_revision (predecessor_id);
+CREATE INDEX schedule_revision_author_actor_id_ix ON schedule_revision (author_actor_id);
 
 -- One row per known time. A missing row means the time is not known (spec section 8.3).
 -- ordinal allows a second jamaat of the same kind without a schema change.
@@ -554,6 +558,7 @@ CREATE TABLE schedule_revision_time (
 ) STRICT;
 CREATE UNIQUE INDEX schedule_revision_time_revision_kind_ordinal_uq
   ON schedule_revision_time (revision_id, kind, ordinal);
+CREATE INDEX schedule_revision_time_kind_ix ON schedule_revision_time (kind);
 
 -- Validation keeps a high-water mark for each mosque and one row for each date that failed.
 -- It does not keep one row for each valid date. See database-design.md section 8.
@@ -565,6 +570,7 @@ CREATE TABLE schedule_validation_state (
   CONSTRAINT schedule_validation_state_through_format CHECK (validated_through GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'),
   CONSTRAINT schedule_validation_state_through_valid CHECK (date(validated_through) IS validated_through)
 ) STRICT;
+CREATE INDEX schedule_validation_state_policy_id_ix ON schedule_validation_state (policy_id);
 
 CREATE TABLE schedule_validation_issue (
   id           INTEGER PRIMARY KEY,
@@ -584,6 +590,8 @@ CREATE TABLE schedule_validation_issue (
 CREATE UNIQUE INDEX schedule_validation_issue_revision_date_policy_uq
   ON schedule_validation_issue (revision_id, local_date, policy_id);
 CREATE INDEX schedule_validation_issue_open_ix ON schedule_validation_issue (found_at, id) WHERE resolved_at IS NULL;
+CREATE INDEX schedule_validation_issue_resolved_by_ix ON schedule_validation_issue (resolved_by);
+CREATE INDEX schedule_validation_issue_policy_id_ix ON schedule_validation_issue (policy_id);
 
 -- A super admin can accept a failed validation for at most 14 days (spec section 8.3).
 CREATE TABLE schedule_exception (
@@ -606,6 +614,7 @@ CREATE TABLE schedule_exception (
   CONSTRAINT schedule_exception_approved_ms   CHECK (approved_at > 0)
 ) STRICT;
 CREATE INDEX schedule_exception_mosque_ix ON schedule_exception (mosque_id, starts_on);
+CREATE INDEX schedule_exception_approved_by_ix ON schedule_exception (approved_by);
 
 -- The activation job compares the effective schedule with this record (spec section 8.4).
 CREATE TABLE schedule_publication (
@@ -660,6 +669,8 @@ CREATE UNIQUE INDEX season_season_default_uq
   ON season_season (kind, hijri_year) WHERE country_code IS NULL;
 CREATE UNIQUE INDEX season_season_country_uq
   ON season_season (kind, hijri_year, country_code) WHERE country_code IS NOT NULL;
+CREATE INDEX season_season_updated_by_ix ON season_season (updated_by);
+CREATE INDEX season_season_kind_ix ON season_season (kind);
 
 -- A program is one mosque's plan for one season. An imported program has no year until review.
 CREATE TABLE season_program (
@@ -693,6 +704,8 @@ CREATE UNIQUE INDEX season_program_known_year_uq
 CREATE UNIQUE INDEX season_program_unknown_year_uq
   ON season_program (mosque_id, kind) WHERE hijri_year IS NULL;
 CREATE INDEX season_program_kind_ix ON season_program (kind, hijri_year, status);
+CREATE INDEX season_program_confirmed_by_ix ON season_program (confirmed_by);
+CREATE INDEX season_program_mosque_id_ix ON season_program (mosque_id);
 
 CREATE TABLE season_session_kind (
   code        TEXT    PRIMARY KEY NOT NULL,
@@ -767,6 +780,7 @@ CREATE UNIQUE INDEX stewardship_request_one_pending_uq
 CREATE INDEX stewardship_request_actor_ix   ON stewardship_request (actor_id, created_at);
 CREATE INDEX stewardship_request_mosque_ix  ON stewardship_request (mosque_id, created_at);
 CREATE INDEX stewardship_request_pending_ix ON stewardship_request (created_at, id) WHERE status = 'pending';
+CREATE INDEX stewardship_request_decided_by_ix ON stewardship_request (decided_by);
 
 -- A grant is never deleted. Removal sets revoked_at, so the history stays.
 CREATE TABLE stewardship_grant (
@@ -788,6 +802,8 @@ CREATE INDEX stewardship_grant_mosque_active_ix ON stewardship_grant (mosque_id,
 CREATE INDEX stewardship_grant_actor_ix   ON stewardship_grant (actor_id);
 CREATE INDEX stewardship_grant_mosque_ix  ON stewardship_grant (mosque_id);
 CREATE INDEX stewardship_grant_request_ix ON stewardship_grant (request_id);
+CREATE INDEX stewardship_grant_revoked_by_ix ON stewardship_grant (revoked_by);
+CREATE INDEX stewardship_grant_granted_by_ix ON stewardship_grant (granted_by);
 
 -- ====================================================================================
 -- Context: community (supporting)
@@ -827,6 +843,7 @@ CREATE UNIQUE INDEX community_review_actor_mosque_uq ON community_review (actor_
 CREATE INDEX community_review_public_ix  ON community_review (mosque_id, status, created_at DESC, id);
 CREATE INDEX community_review_pending_ix ON community_review (created_at, id) WHERE status = 'pending';
 CREATE INDEX community_review_comment_locale_ix ON community_review (comment_locale);
+CREATE INDEX community_review_decided_by_ix ON community_review (decided_by);
 
 CREATE TABLE community_event (
   id           TEXT    PRIMARY KEY NOT NULL,
@@ -853,6 +870,7 @@ CREATE TABLE community_event (
 CREATE INDEX community_event_mosque_ix   ON community_event (mosque_id, status, starts_at, id);
 CREATE INDEX community_event_upcoming_ix ON community_event (status, starts_at, id);
 CREATE INDEX community_event_locale_ix   ON community_event (locale);
+CREATE INDEX community_event_created_by_ix ON community_event (created_by);
 
 CREATE TABLE community_event_translation (
   id           INTEGER PRIMARY KEY,
@@ -940,6 +958,7 @@ CREATE UNIQUE INDEX platform_event_delivery_event_consumer_uq ON platform_event_
 CREATE INDEX platform_event_delivery_claim_ix ON platform_event_delivery (consumer, next_attempt_at, id) WHERE status IN ('pending', 'leased');
 CREATE INDEX platform_event_delivery_dead_ix  ON platform_event_delivery (consumer, id) WHERE status = 'dead';
 CREATE INDEX platform_event_delivery_done_ix  ON platform_event_delivery (updated_at) WHERE status = 'done';
+CREATE INDEX platform_event_delivery_consumer_ix ON platform_event_delivery (consumer);
 
 CREATE TABLE platform_consumer_position (
   id              INTEGER PRIMARY KEY,

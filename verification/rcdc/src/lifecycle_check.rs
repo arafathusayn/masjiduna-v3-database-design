@@ -324,6 +324,52 @@ pub fn type_rules(conn: &Connection) -> Result<Vec<String>, String> {
                 problems.push(format!("{t}.{c} holds JSON without a json_valid CHECK"));
             }
         }
+        problems.extend(foreign_key_rules(conn, t)?);
+    }
+    Ok(problems)
+}
+
+/// Every foreign key is ON DELETE RESTRICT, and its columns are a prefix (in any order) of the
+/// primary key or of an index without a WHERE, so the RESTRICT check never scans the table.
+fn foreign_key_rules(conn: &Connection, t: &str) -> Result<Vec<String>, String> {
+    let mut problems = Vec::new();
+    let mut st = conn.prepare("SELECT id, seq, \"from\", on_delete FROM pragma_foreign_key_list(?1) ORDER BY id, seq").map_err(e)?;
+    let rows: Vec<(i64, i64, String, String)> =
+        st.query_map([t], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).map_err(e)?.collect::<Result<_, _>>().map_err(e)?;
+    let mut keys: Vec<(i64, Vec<String>, String)> = Vec::new();
+    for (id, _, col, on_delete) in rows {
+        match keys.iter_mut().find(|k| k.0 == id) {
+            Some(k) => k.1.push(col),
+            None => keys.push((id, vec![col], on_delete)),
+        }
+    }
+    let mut prefixes: Vec<Vec<String>> = Vec::new();
+    let mut st = conn.prepare("SELECT name FROM pragma_table_info(?1) WHERE pk > 0 ORDER BY pk").map_err(e)?;
+    prefixes.push(st.query_map([t], |r| r.get(0)).map_err(e)?.collect::<Result<_, _>>().map_err(e)?);
+    let mut st = conn.prepare("SELECT name FROM pragma_index_list(?1) WHERE partial = 0").map_err(e)?;
+    let indexes: Vec<String> = st.query_map([t], |r| r.get(0)).map_err(e)?.collect::<Result<_, _>>().map_err(e)?;
+    for ix in indexes {
+        let mut st = conn.prepare("SELECT name FROM pragma_index_info(?1) ORDER BY seqno").map_err(e)?;
+        let cols: Vec<Option<String>> = st.query_map([&ix], |r| r.get(0)).map_err(e)?.collect::<Result<_, _>>().map_err(e)?;
+        prefixes.push(cols.into_iter().map(|c| c.unwrap_or_default()).collect());
+    }
+    for (_, cols, on_delete) in keys {
+        if on_delete != "RESTRICT" {
+            problems.push(format!("{t} ({}): the foreign key is ON DELETE {on_delete}, not RESTRICT", cols.join(", ")));
+        }
+        let mut want = cols.clone();
+        want.sort();
+        let covered = prefixes.iter().any(|p| {
+            if p.len() < want.len() {
+                return false;
+            }
+            let mut head = p[..want.len()].to_vec();
+            head.sort();
+            head == want
+        });
+        if !covered {
+            problems.push(format!("{t} ({}): no index or primary key starts with the foreign key's columns", cols.join(", ")));
+        }
     }
     Ok(problems)
 }

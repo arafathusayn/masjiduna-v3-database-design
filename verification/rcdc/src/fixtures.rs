@@ -346,7 +346,6 @@ pub fn explicit(name: &str) -> Option<Spec> {
         "platform_event_delivery_claim_ix" => Product("$=['pending'|'leased'|'done']"),
         "platform_event_delivery_dead_ix" | "platform_event_delivery_done_ix" => Product("$=['dead'|'done']"),
         "platform_public_change_activation_key_uq" => Product("$=['k'|NULL]"),
-        "community_event_category_ix" => Product("$=['lecture'|NULL]"),
         _ => return None,
     })
 }

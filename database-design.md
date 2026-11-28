@@ -129,8 +129,11 @@ Each convention is in the header of `0001_baseline.sql`. The reasons:
   rule is an object the gate can see.
 - **Open value sets are lookup tables; closed sets are named CHECKs.** A value set owned by an
   outside protocol (MCP versions, input kinds) is a lookup table, because it will grow.
-- **Every foreign key is `ON DELETE RESTRICT`.** Nothing cascades.
-- **Every foreign key column is the first column of an index**, so a RESTRICT check never scans.
+- **Every foreign key is `ON DELETE RESTRICT`.** Nothing cascades. `rcdc` checks this on the
+  built schema.
+- **The columns of every foreign key are the leading columns of the primary key or of an index
+  without a WHERE**, so a RESTRICT check never scans. `rcdc` checks this on the built schema; a
+  partial index does not count, because it does not hold every row.
 - **No secret in clear.** No password, access token, refresh token or third-party credential.
   A token is stored only as its SHA-256.
 - **Better Auth tables are separate.** Nothing here references them; `identity_actor.id` equals
@@ -340,6 +343,17 @@ point into `identity`, `platform` and `directory`, plus `directory` to `media` (
 Schedule, season, stewardship and community point at nothing but those, so any of them can move
 to its own store later, keeping the mosque id as a plain value.
 
+**The pending queues need statistics or a named index.** Seen on the bundled SQLite 3.54.1:
+`SELECT id FROM directory_mosque WHERE status = 'pending' ORDER BY created_at LIMIT 50` uses
+`directory_mosque_public_geo_ix` (status, lat, lng, id) and a temporary b-tree for the ORDER BY,
+both on an empty database and with 20,000 rows of which 500 are pending, as long as `ANALYZE` has
+not run. After `ANALYZE` it uses `directory_mosque_pending_ix` (created_at, id, partial on
+`status = 'pending'`) as a covering index, with no sort. With `INDEXED BY
+directory_mosque_pending_ix` it uses that index in every case. The review and stewardship queues
+use their pending index without help. So the application's mosque queue query names the index
+with `INDEXED BY` (which also fails loudly if the index is ever missing), and the application
+runs `PRAGMA optimize` on a schedule so the planner has statistics.
+
 ## 11. Events, feeds and projections
 
 - **Domain events.** A command that changes an aggregate writes its rows and one row of
@@ -371,8 +385,24 @@ be converted, so the import never drops a row silently.
 
 Each item needs the owner. None is settled by this design.
 
-1. **The engine.** The rewrite spec names Bun and Drizzle; requirement 9 moves the client to
-   `rusqlite` with its bundled SQLite. This is a departure from the spec.
+1. **Departures from the rewrite spec.** Each needs the owner's recorded decision under spec
+   section 1:
+   - the engine: `rusqlite` with its bundled SQLite instead of Bun and Drizzle (spec 5.1),
+     from requirement 9;
+   - additive-only migrations remove the "contract" step of spec 17.1: nothing is ever
+     dropped, so an unused column stays and is listed in `platform_schema_deprecation`;
+   - attribute-based access control (section 5) in place of the spec's fixed roles; the roles
+     of spec 7.1 become one attribute, `platform_role`;
+   - MCP state (clients, grants, token hashes, calls, input requests, tasks) is kept in this
+     database instead of in the Better Auth provider of spec 13.3;
+   - schedule revisions have no state column: a revision is permanent, and the slot points at
+     its current revision;
+   - validation keeps a high-water mark and one row per failed date, not one row per valid
+     date (section 8);
+   - worldwide scope: no default country, time zone, language or currency;
+   - `busy_timeout` is 5,000 ms instead of the spec's 1,000 ms;
+   - every status column follows a lifecycle stored as data, with a new row always starting in
+     the initial state (items 2 and 3).
 2. **Proposed lifecycles.** The machines of `directory_mosque.status`, `media_job.status`,
    `directory_mosque_media.status` and `community_event.status` are proposals; the spec does not
    give their moves. Section 15 marks the source of each machine.
@@ -385,17 +415,34 @@ Each item needs the owner. None is settled by this design.
    purpose (`access_decision_log`, `mcp_call`, `mcp_input_request`, `mcp_task`, `mcp_token`,
    `schedule_slot`); on them REPLACE is the same as DELETE then INSERT, so no second guard was
    added.
-5. **The launch policies** in `0002_launch_access_policies.sql`. Each is traced to the spec. No
+5. **The final states.** 23 states have no move out and are flagged `is_final`. State rows
+   are permanent and no move may ever leave a final state, so once the baseline is applied to
+   a real database none of these can ever gain a move. Several are product calls:
+   - `directory_mosque.status`: rejected, removed (no resubmit, no restore);
+   - `media_asset.state`: ready, failed;
+   - `media_job.status`: done, failed (no retry of the same job; a retry is a new job);
+   - `directory_mosque_media.status`: removed;
+   - `schedule_slot.status`: cancelled;
+   - `season_program.status`: withdrawn;
+   - `stewardship_request.status`: approved, rejected, withdrawn;
+   - `community_review.status`: rejected, removed;
+   - `community_event.status`: removed;
+   - `platform_event_delivery.status`: done;
+   - `mcp_input_request.status`: accepted, declined, cancelled, expired;
+   - `mcp_task.status`: completed, failed, cancelled.
+
+   The list can still change, by editing the baseline, until the first real apply.
+6. **The launch policies** in `0002_launch_access_policies.sql`. Each is traced to the spec. No
    proof judges rows; people must read them.
-6. **OAuth tokens.** Only the SHA-256 of an access or refresh token is stored. Whether the
+7. **OAuth tokens.** Only the SHA-256 of an access or refresh token is stored. Whether the
    server issues its own tokens or only checks tokens of an outside authorization server decides
    whether `mcp_token` is used at all.
-7. **Retention.** The periods for idempotency records, the public feed, delivered events, the
+8. **Retention.** The periods for idempotency records, the public feed, delivered events, the
    access decision log and MCP calls.
-8. **Gate strictness.** The gate refuses every new CHECK, unique index or trigger on an old
+9. **Gate strictness.** The gate refuses every new CHECK, unique index or trigger on an old
    table, even a harmless one. The way around is a side table (section 9). A looser gate would
    need a proof that the new rule holds for every old row, which needs the rows.
-9. **The unclear legacy columns** in `legacy-map.md`: the user name fields and profile image,
+10. **The unclear legacy columns** in `legacy-map.md`: the user name fields and profile image,
    the old notifications, the prayer time history, and two columns of the old mosques and
    profiles.
 
