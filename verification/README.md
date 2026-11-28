@@ -10,6 +10,24 @@ Run it from the folder that holds `Cargo.toml`. It needs Verus, a Rust toolchain
 accepts, and `xmllint`. There is no option that skips a step. `RESULTS.md` is written by its last
 step.
 
+The Verus release used is `0.2026.11.22.1ce6a59`. The file used here was
+`verus-0.2026.11.22.1ce6a59-arm64-macos.zip`, SHA-256
+`8efd216b6d104bfa4fe946373fe7d260ad0db613c2c71d074744f1c91eda1e4d`.
+
+## Figures of the last full run
+
+`RESULTS.md` has the figures of step 8. The other steps printed:
+
+| Step | Result |
+|---|---|
+| 1. Scan | 17 core files, no escape hatch, every crate root forbids unsafe code |
+| 1. Licence | `LICENSE` is the AGPL version 3 text, 5 manifests say `AGPL-3.0-only`, 52 Rust and SQL files start with the SPDX line |
+| 2. Verus | 406 verified, 0 errors |
+| 3. Mutation checks | 43 mutants, every one refused |
+| 6. Statecharts | 15 files equal a fresh generation, 15 of 15 validate against the W3C schema |
+| 8. Models (also in `RESULTS.md`) | 20 compared, 0 failed; 101 unconditional triggers fired; REPLACE refused on 60 tables; 16 lifecycles on the engine, 15 agree in all six places |
+| 9. README diagrams | equal a fresh generation |
+
 ## Steps
 
 1. **Scan.** The core (`core/src`) must not contain `assume`, `admit`, `axiom`, `unsafe`,

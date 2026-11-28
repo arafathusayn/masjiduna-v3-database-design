@@ -21,11 +21,11 @@ Masjiduna is a directory of mosques with prayer times, Ramadan and Eid programs,
 ```mermaid
 %%{init: {"theme":"base","themeVariables":{"fontFamily":"Inter, ui-sans-serif, system-ui, sans-serif","lineColor":"#64748b","edgeLabelBackground":"#0f172a","clusterBkg":"#f8fafc","clusterBorder":"#cbd5e1","titleColor":"#0f172a"}}}%%
 flowchart LR
-  masjiduna_core["masjiduna_core<br>proven by Verus, 17 Rust files"]:::purple
-  masjiduna_ports["masjiduna_ports<br>traits and flows, 5 Rust files"]:::blue
-  masjiduna_rcdc["masjiduna_rcdc<br>checks, 11 Rust files"]:::grey
-  masjiduna_sqlite["masjiduna_sqlite<br>the SQLite adapter, 12 Rust files"]:::yellow
-  masjiduna_verify["masjiduna_verify<br>checks, 3 Rust files"]:::grey
+  masjiduna_core["masjiduna_core<br>proven by Verus"]:::purple
+  masjiduna_ports["masjiduna_ports<br>traits and flows"]:::blue
+  masjiduna_rcdc["masjiduna_rcdc<br>checks"]:::grey
+  masjiduna_sqlite["masjiduna_sqlite<br>the SQLite adapter"]:::yellow
+  masjiduna_verify["masjiduna_verify<br>checks"]:::grey
   masjiduna_core --> vstd
   masjiduna_ports --> masjiduna_core
   masjiduna_sqlite --> masjiduna_core & masjiduna_ports & rusqlite & sha2
@@ -49,17 +49,17 @@ An arrow points to a crate that a crate uses. Purple is proven, blue the traits,
 ```mermaid
 %%{init: {"theme":"base","themeVariables":{"fontFamily":"Inter, ui-sans-serif, system-ui, sans-serif","lineColor":"#64748b","edgeLabelBackground":"#0f172a","clusterBkg":"#f8fafc","clusterBorder":"#cbd5e1","titleColor":"#0f172a"}}}%%
 flowchart LR
-  access["access<br>15 tables"]:::green
-  community["community<br>4 tables"]:::green
-  directory["directory<br>17 tables"]:::green
-  identity["identity<br>10 tables, 6 home-only"]:::blue
-  mcp["mcp<br>15 tables, 6 home-only"]:::blue
-  media["media<br>3 tables"]:::green
-  platform["platform<br>25 tables"]:::purple
-  privacy["privacy<br>24 tables, 4 home-only"]:::blue
-  schedule["schedule<br>12 tables"]:::green
-  season["season<br>8 tables"]:::green
-  stewardship["stewardship<br>3 tables"]:::green
+  access["access"]:::green
+  community["community"]:::green
+  directory["directory"]:::green
+  identity["identity"]:::blue
+  mcp["mcp"]:::blue
+  media["media"]:::green
+  platform["platform"]:::purple
+  privacy["privacy"]:::blue
+  schedule["schedule"]:::green
+  season["season"]:::green
+  stewardship["stewardship"]:::green
   community --> directory
   directory --> media
   identity --> privacy
@@ -99,19 +99,19 @@ VERUS_HOME=<folder that holds the verus binary> cargo run --release -p masjiduna
 Verus is a tool that proves Rust code meets its specification.
 RC/DC is a test criterion that shows each condition of each rule matters.
 
-| Check | Result | What it means |
-|---|---|---|
-| Verus proofs | 406 verified, 0 errors, no escape hatch | Every proof of the 17 core files holds, and none is skipped. |
-| Mutants | 43 of 43 refused | Each deliberate bug in the core breaks a proof. |
-| Rules on SQLite | 675 decisions, 894 conditions, from 2061 test rows | Every condition meets RC/DC, or the pair is proven impossible. |
-| Model comparisons | 20 of 20 agree | SQLite does what the proven model says. |
-| Triggers with no condition | 101 fired | Each one refuses with its own message. |
-| Overwrite by `INSERT OR REPLACE` | 60 tables refuse | A kept row cannot be replaced. |
-| Lifecycles | 16 run, 15 agree in all six places | Every state and move is tried on SQLite. |
-| Statecharts | 15 of 15 valid | They match the core and the W3C schema. |
-| README diagrams | equal a fresh generation | The diagrams above are drawn from the code, not by hand. |
-| Type and key rules | 0 problems | 136 tables in the migrations, 140 with the example file. |
-| Licence | 52 files with the licence line | The licence notices are in place. |
+| Check | What it means |
+|---|---|
+| Verus proofs | Every proof of the core holds, and none is skipped. |
+| Mutants | Each deliberate bug in the core breaks a proof. |
+| Rules on SQLite | Every condition meets RC/DC, or the pair is proven impossible. |
+| Model comparisons | SQLite does what the proven model says. |
+| Triggers with no condition | Each one refuses with its own message. |
+| Overwrite by `INSERT OR REPLACE` | A kept row cannot be replaced. |
+| Lifecycles | Every state and move is tried on SQLite. |
+| Statecharts | They match the core and the W3C schema. |
+| Type and key rules | Every table follows the schema's conventions. |
+
+The figures of the last run are in [`verification/RESULTS.md`](verification/RESULTS.md) and [`verification/README.md`](verification/README.md).
 
 ## What is not checked
 
@@ -126,7 +126,6 @@ RC/DC is a test criterion that shows each condition of each rule matters.
 ## Build it yourself
 
 - Verus release [`0.2026.11.22.1ce6a59`](https://github.com/verus-lang/verus/releases/tag/release/0.2026.11.22.1ce6a59). Unzip it and set `VERUS_HOME` to its folder.
-- The file used here: `verus-0.2026.11.22.1ce6a59-arm64-macos.zip`, SHA-256 `8efd216b6d104bfa4fe946373fe7d260ad0db613c2c71d074744f1c91eda1e4d`.
 - The Rust toolchain `1.100.0`, which this Verus release names, and `xmllint`. SQLite is built from source by `rusqlite`.
 
 ## Status
@@ -137,6 +136,8 @@ RC/DC is a test criterion that shows each condition of each rule matters.
 
 ## Licence
 
-Copyright (C) 2026 arafathusayn.
+Copyright 2026-present Arafat Husayn
+
 Licensed under the GNU Affero General Public License, version 3 only (`AGPL-3.0-only`). See [`LICENSE`](LICENSE). This covers the generated statecharts too.
+
 [`verification/w3c-scxml/`](verification/w3c-scxml/) is excluded: it holds W3C's schema files under W3C's own licence.

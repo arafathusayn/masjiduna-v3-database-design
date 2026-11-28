@@ -54,11 +54,6 @@ fn manifest(path: &Path) -> Result<(String, Vec<String>), String> {
     Ok((name.ok_or_else(|| format!("{}: no package name", path.display()))?, deps))
 }
 
-fn rs_count(dir: &Path) -> usize {
-    let Ok(rd) = fs::read_dir(dir) else { return 0 };
-    rd.flatten().map(|d| d.path()).map(|p| if p.is_dir() { rs_count(&p) } else { usize::from(p.extension().is_some_and(|x| x == "rs")) }).sum()
-}
-
 /// The workspace members, read from the root manifest.
 fn members(root: &Path) -> Result<Vec<String>, String> {
     let text = fs::read_to_string(root.join("Cargo.toml")).map_err(|x| format!("Cargo.toml: {x}"))?;
@@ -79,7 +74,7 @@ fn crate_role(dir: &str) -> (&'static str, &'static str) {
     }
 }
 
-/// The crates of the workspace, each with its number of Rust files, and an arrow to every
+/// The crates of the workspace, each with its role, and an arrow to every
 /// crate it depends on. Outside crates are dashed.
 pub fn crates(root: &Path) -> Result<String, String> {
     let mut out = format!("```mermaid\n{INIT}\nflowchart LR\n");
@@ -94,7 +89,7 @@ pub fn crates(root: &Path) -> Result<String, String> {
     for (name, dir) in &ours {
         let (class, what) = crate_role(dir);
         used.insert(class);
-        out.push_str(&format!("  {name}[\"{name}<br>{what}, {} Rust files\"]:::{class}\n", rs_count(&root.join(dir).join("src"))));
+        out.push_str(&format!("  {name}[\"{name}<br>{what}\"]:::{class}\n"));
     }
     let mut outside = BTreeSet::new();
     for (name, deps) in &edges {
@@ -151,15 +146,14 @@ pub fn contexts(conn: &Connection) -> Result<String, String> {
     };
     let mut out = format!("```mermaid\n{INIT}\nflowchart LR\n");
     let mut used = BTreeSet::new();
-    for (c, n) in &count {
+    for c in count.keys() {
         let most = residency[c].iter().max_by_key(|(r, k)| (**k, std::cmp::Reverse((*r).clone()))).map(|(r, _)| r.as_str()).unwrap_or("local");
         // A context with any home-only table is blue: it holds people's own data, which stays
         // in their home cell, even when most of its tables are shared lists.
         let home = residency[c].get("home_only").copied().unwrap_or(0);
         let class = if home > 0 { "blue" } else { colour(most) };
         used.insert(class);
-        let home_text = if home > 0 { format!(", {home} home-only") } else { String::new() };
-        out.push_str(&format!("  {c}[\"{c}<br>{n} tables{home_text}\"]:::{class}\n"));
+        out.push_str(&format!("  {c}[\"{c}\"]:::{class}\n"));
     }
     // A hub is a context that more than half of the others refer to. Arrows into a hub are
     // left out, and the legend names the hubs instead, so the diagram stays readable.
