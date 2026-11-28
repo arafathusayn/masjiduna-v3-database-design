@@ -86,6 +86,7 @@ Generated from the database that the migrations build. Each table shows its prim
 ```mermaid
 %%{init: {"theme":"base","fontFamily":"Arial, Helvetica, sans-serif","themeVariables":{"fontFamily":"Arial, Helvetica, sans-serif","primaryColor":"#dbeafe","primaryBorderColor":"#2563eb","primaryTextColor":"#1e3a8a","lineColor":"#94a3b8","attributeBackgroundColorOdd":"#f8fafc","attributeBackgroundColorEven":"#e0e7ff","tertiaryColor":"#f8fafc"},"themeCSS":".labelBkg { background-color: #f8fafc !important; }"}}%%
 erDiagram
+  direction LR
   access_action {
     TEXT code PK
     TEXT resource_type FK
@@ -198,6 +199,7 @@ erDiagram
 ```mermaid
 %%{init: {"theme":"base","fontFamily":"Arial, Helvetica, sans-serif","themeVariables":{"fontFamily":"Arial, Helvetica, sans-serif","primaryColor":"#dbeafe","primaryBorderColor":"#2563eb","primaryTextColor":"#1e3a8a","lineColor":"#94a3b8","attributeBackgroundColorOdd":"#f8fafc","attributeBackgroundColorEven":"#e0e7ff","tertiaryColor":"#f8fafc"},"themeCSS":".labelBkg { background-color: #f8fafc !important; }"}}%%
 erDiagram
+  direction LR
   community_event {
     BLOB id PK
     BLOB mosque_id FK
@@ -242,6 +244,7 @@ erDiagram
 ```mermaid
 %%{init: {"theme":"base","fontFamily":"Arial, Helvetica, sans-serif","themeVariables":{"fontFamily":"Arial, Helvetica, sans-serif","primaryColor":"#dbeafe","primaryBorderColor":"#2563eb","primaryTextColor":"#1e3a8a","lineColor":"#94a3b8","attributeBackgroundColorOdd":"#f8fafc","attributeBackgroundColorEven":"#e0e7ff","tertiaryColor":"#f8fafc"},"themeCSS":".labelBkg { background-color: #f8fafc !important; }"}}%%
 erDiagram
+  direction LR
   directory_admin_area {
     TEXT id PK
     TEXT parent_id FK
@@ -357,6 +360,7 @@ erDiagram
 ```mermaid
 %%{init: {"theme":"base","fontFamily":"Arial, Helvetica, sans-serif","themeVariables":{"fontFamily":"Arial, Helvetica, sans-serif","primaryColor":"#dbeafe","primaryBorderColor":"#2563eb","primaryTextColor":"#1e3a8a","lineColor":"#94a3b8","attributeBackgroundColorOdd":"#f8fafc","attributeBackgroundColorEven":"#e0e7ff","tertiaryColor":"#f8fafc"},"themeCSS":".labelBkg { background-color: #f8fafc !important; }"}}%%
 erDiagram
+  direction LR
   identity_actor {
     BLOB id PK
   }
@@ -423,6 +427,7 @@ erDiagram
 ```mermaid
 %%{init: {"theme":"base","fontFamily":"Arial, Helvetica, sans-serif","themeVariables":{"fontFamily":"Arial, Helvetica, sans-serif","primaryColor":"#dbeafe","primaryBorderColor":"#2563eb","primaryTextColor":"#1e3a8a","lineColor":"#94a3b8","attributeBackgroundColorOdd":"#f8fafc","attributeBackgroundColorEven":"#e0e7ff","tertiaryColor":"#f8fafc"},"themeCSS":".labelBkg { background-color: #f8fafc !important; }"}}%%
 erDiagram
+  direction LR
   mcp_call {
     BLOB id PK
     BLOB client FK
@@ -541,6 +546,7 @@ erDiagram
 ```mermaid
 %%{init: {"theme":"base","fontFamily":"Arial, Helvetica, sans-serif","themeVariables":{"fontFamily":"Arial, Helvetica, sans-serif","primaryColor":"#dbeafe","primaryBorderColor":"#2563eb","primaryTextColor":"#1e3a8a","lineColor":"#94a3b8","attributeBackgroundColorOdd":"#f8fafc","attributeBackgroundColorEven":"#e0e7ff","tertiaryColor":"#f8fafc"},"themeCSS":".labelBkg { background-color: #f8fafc !important; }"}}%%
 erDiagram
+  direction LR
   media_asset {
     BLOB id PK
     BLOB uploaded_by FK
@@ -566,6 +572,7 @@ erDiagram
 ```mermaid
 %%{init: {"theme":"base","fontFamily":"Arial, Helvetica, sans-serif","themeVariables":{"fontFamily":"Arial, Helvetica, sans-serif","primaryColor":"#dbeafe","primaryBorderColor":"#2563eb","primaryTextColor":"#1e3a8a","lineColor":"#94a3b8","attributeBackgroundColorOdd":"#f8fafc","attributeBackgroundColorEven":"#e0e7ff","tertiaryColor":"#f8fafc"},"themeCSS":".labelBkg { background-color: #f8fafc !important; }"}}%%
 erDiagram
+  direction LR
   platform_audit_log {
     BLOB id PK
     BLOB actor_id FK
@@ -695,6 +702,7 @@ erDiagram
 ```mermaid
 %%{init: {"theme":"base","fontFamily":"Arial, Helvetica, sans-serif","themeVariables":{"fontFamily":"Arial, Helvetica, sans-serif","primaryColor":"#dbeafe","primaryBorderColor":"#2563eb","primaryTextColor":"#1e3a8a","lineColor":"#94a3b8","attributeBackgroundColorOdd":"#f8fafc","attributeBackgroundColorEven":"#e0e7ff","tertiaryColor":"#f8fafc"},"themeCSS":".labelBkg { background-color: #f8fafc !important; }"}}%%
 erDiagram
+  direction LR
   privacy_breach {
     BLOB id PK
   }
@@ -839,6 +847,7 @@ erDiagram
 ```mermaid
 %%{init: {"theme":"base","fontFamily":"Arial, Helvetica, sans-serif","themeVariables":{"fontFamily":"Arial, Helvetica, sans-serif","primaryColor":"#dbeafe","primaryBorderColor":"#2563eb","primaryTextColor":"#1e3a8a","lineColor":"#94a3b8","attributeBackgroundColorOdd":"#f8fafc","attributeBackgroundColorEven":"#e0e7ff","tertiaryColor":"#f8fafc"},"themeCSS":".labelBkg { background-color: #f8fafc !important; }"}}%%
 erDiagram
+  direction LR
   schedule_exception {
     BLOB id PK
     BLOB mosque_id FK
@@ -919,6 +928,7 @@ erDiagram
 ```mermaid
 %%{init: {"theme":"base","fontFamily":"Arial, Helvetica, sans-serif","themeVariables":{"fontFamily":"Arial, Helvetica, sans-serif","primaryColor":"#dbeafe","primaryBorderColor":"#2563eb","primaryTextColor":"#1e3a8a","lineColor":"#94a3b8","attributeBackgroundColorOdd":"#f8fafc","attributeBackgroundColorEven":"#e0e7ff","tertiaryColor":"#f8fafc"},"themeCSS":".labelBkg { background-color: #f8fafc !important; }"}}%%
 erDiagram
+  direction LR
   season_program {
     BLOB id PK
     BLOB mosque_id FK
@@ -977,6 +987,7 @@ erDiagram
 ```mermaid
 %%{init: {"theme":"base","fontFamily":"Arial, Helvetica, sans-serif","themeVariables":{"fontFamily":"Arial, Helvetica, sans-serif","primaryColor":"#dbeafe","primaryBorderColor":"#2563eb","primaryTextColor":"#1e3a8a","lineColor":"#94a3b8","attributeBackgroundColorOdd":"#f8fafc","attributeBackgroundColorEven":"#e0e7ff","tertiaryColor":"#f8fafc"},"themeCSS":".labelBkg { background-color: #f8fafc !important; }"}}%%
 erDiagram
+  direction LR
   stewardship_grant {
     BLOB id PK
     BLOB actor_id FK

@@ -248,7 +248,7 @@ pub fn erds(conn: &Connection) -> Result<String, String> {
     out.push_str("the other columns are in [`0001_baseline.sql`](adapters/sqlite/migrations/0001_baseline.sql). ");
     out.push_str("A table of another context shows its name only. Every foreign key is drawn.\n\n");
     for (ctx, ts) in &by_ctx {
-        let mut body = format!("```mermaid\n{ER_INIT}\nerDiagram\n");
+        let mut body = format!("```mermaid\n{ER_INIT}\nerDiagram\n  direction LR\n");
         for t in ts {
             let fks = foreign_keys(conn, t)?;
             let fk_cols: BTreeSet<String> = fks.iter().flat_map(|f| f.cols.clone()).collect();
