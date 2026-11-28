@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 //! SQL three-valued logic and the shape of a decision.
 //!
 //! A decision is a CHECK expression, the WHERE of a partial index, or the WHEN of a trigger.

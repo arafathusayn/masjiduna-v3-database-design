@@ -18,3 +18,4 @@ path = "src/bin/statecharts.rs"
 
 [dependencies]
 masjiduna_core = { path = "../../core" }
+sha2 = { workspace = true }

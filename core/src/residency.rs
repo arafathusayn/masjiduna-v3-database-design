@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 //! The dictionary rules: what every table and column must say about personal data, residency and
 //! erasure, checked against the schema itself.
 //!

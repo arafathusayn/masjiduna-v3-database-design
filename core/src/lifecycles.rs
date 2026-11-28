@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 //! The status machines of the schema, one for each status column.
 //!
 //! Each status is a Rust enum. `code` and `parse` are inverse of each other:

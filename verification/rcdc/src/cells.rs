@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Regions on the engine: the residency triggers, the erasure plan of the dictionary, a backup
 //! restored and the ledger replayed, two cells side by side with the presence protocol, the fleet
 //! rule, and the type rules of identifiers and law-owned values.
@@ -34,35 +35,347 @@ fn refused(r: Result<(), rusqlite::Error>, text: &str) -> Result<bool, String> {
 // ---------------------------------------------------------------------------------------
 // The mosque residency trigger.
 // ---------------------------------------------------------------------------------------
+fn regions(conn: &Connection) -> Result<Vec<String>, String> {
+    let mut st = conn.prepare("SELECT code FROM platform_region WHERE retired_at IS NULL ORDER BY code").map_err(e)?;
+    let v = st.query_map([], |r| r.get(0)).map_err(e)?.collect::<Result<_, _>>().map_err(e)?;
+    Ok(v)
+}
+
+/// Mosque residency, for every region of platform_region: a cell for each, a country of each
+/// region accepted in its own cell and refused in every other, a subdivision that falls back to
+/// its country, a subdivision given to another region, a subdivision given to a region when its
+/// country has no row, and a code with no row. Each cell's answer is compared with the verified
+/// resolver (`region::resolve_exec`) on the current rows of platform_region_country.
 pub fn run_mosque_residency(schema: &str) -> Result<usize, String> {
-    let conn = crate::build(schema, None)?;
+    use masjiduna_core::region::{resolve_exec, MapRow};
+    let probe = cell(schema, "bd")?;
+    let rs = regions(&probe)?;
+    if rs.len() < 2 {
+        return Err("fewer than two regions".to_string());
+    }
+    // A country of each region (the first by code), and the subdivision rows of the test.
+    let mut country_of = Vec::new();
+    for r in &rs {
+        let c: String = probe
+            .query_row("SELECT min(country_code) FROM platform_region_country WHERE region = ?1 AND subdivision = '' AND until IS NULL", [r], |x| x.get(0))
+            .map_err(|x| format!("no country of region {r}: {x}"))?;
+        country_of.push(c);
+    }
+    let extra = format!(
+        "INSERT INTO platform_region_country (country_code, subdivision, region, since) VALUES ('{c0}', 'Y2', '{r1}', 1000), ('ZZ', 'Z3', '{r0}', 1000)",
+        c0 = country_of[0],
+        r0 = rs[0],
+        r1 = rs[1]
+    );
+    let mut cells = Vec::new();
+    for r in &rs {
+        let c = cell(schema, r)?;
+        c.execute_batch(&extra).map_err(e)?;
+        cells.push((r.clone(), c));
+    }
     let bare = crate::build_unprovisioned(schema, None)?;
-    let msg = "the country does not belong to this cell";
-    // DE is mapped to the other region for this test only; mappings are migration rows.
-    conn.execute_batch("INSERT INTO platform_region_country (country_code, region, since) VALUES ('DE', 'eu', 1000)").map_err(e)?;
-    let insert = |c: &Connection, country: &str, n: u32| {
-        c.execute_batch(&format!(
-            "INSERT INTO directory_mosque (id, name, country_code, timezone, content_updated_at, created_at, updated_at) \
-             VALUES ({}, 'M', '{country}', 'Asia/Dhaka', 1000, 1000, 1000)",
-            fixtures::uid(0xb, n)
-        ))
+    // The verified resolver, on the same current rows. Codes are numbered; '' is 0.
+    let mut names: Vec<String> = vec![String::new()];
+    let mut num = |x: &str| -> u64 {
+        match names.iter().position(|n| n == x) {
+            Some(i) => i as u64,
+            None => {
+                names.push(x.to_string());
+                (names.len() - 1) as u64
+            }
+        }
     };
-    let cases = [
-        ("a country of this cell", &conn, "BD", false),
-        ("a country of another cell", &conn, "DE", true),
-        ("a country with no current row", &conn, "NP", true),
-        ("no cell row", &bare, "BD", true),
-    ];
-    for (n, (name, c, country, want)) in cases.iter().enumerate() {
-        if refused(insert(c, country, 100 + n as u32), msg)? != *want {
-            return Err(format!("{name}: expected refused = {want}"));
+    let rows: Vec<(String, String, String)> = {
+        let mut st = cells[0].1.prepare("SELECT country_code, subdivision, region FROM platform_region_country WHERE until IS NULL").map_err(e)?;
+        let v = st.query_map([], |x| Ok((x.get(0)?, x.get(1)?, x.get(2)?))).map_err(e)?.collect::<Result<_, _>>().map_err(e)?;
+        v
+    };
+    let map: Vec<MapRow> = rows.iter().map(|(c, s, r)| MapRow { country: num(c), sub: num(s), region: num(r) }).collect();
+    let mut places: Vec<(String, Option<String>)> = country_of.iter().map(|c| (c.clone(), None)).collect();
+    places.push((country_of[0].clone(), Some("X1".into())));
+    places.push((country_of[0].clone(), Some("Y2".into())));
+    places.push(("ZZ".into(), Some("Z3".into())));
+    places.push(("ZZ".into(), None));
+    let msg = "the country does not belong to this cell";
+    let mut n = 0u32;
+    for (country, sub) in &places {
+        let want = resolve_exec(&map, num(country), sub.as_deref().map(&mut num).unwrap_or(0));
+        for (region, c) in &cells {
+            n += 1;
+            let sql = format!(
+                "INSERT INTO directory_mosque (id, name, country_code, subdivision, timezone, content_updated_at, created_at, updated_at) \
+                 VALUES ({}, 'M', '{country}', {}, 'UTC', 1000, 1000, 1000)",
+                fixtures::uid(0xb, 100 + n),
+                sub.as_ref().map(|x| format!("'{x}'")).unwrap_or("NULL".into())
+            );
+            let accepted = !refused(c.execute_batch(&sql), msg)?;
+            let model = want == Some(num(region));
+            if accepted != model {
+                return Err(format!("{country}{} in the {region} cell: the engine {}, the verified resolver says {}", sub.as_ref().map(|x| format!("-{x}")).unwrap_or_default(), if accepted { "accepted" } else { "refused" }, if model { "accept" } else { "refuse" }));
+            }
         }
     }
-    // A mosque of this cell cannot move to a country of another cell.
-    if !refused(conn.execute_batch(&format!("UPDATE directory_mosque SET country_code = 'DE' WHERE id = {}", fixtures::uid(0xb, 100))), msg)? {
-        return Err("an update to a country of another cell was not refused".to_string());
+    if !refused(bare.execute_batch(&format!(
+        "INSERT INTO directory_mosque (id, name, country_code, timezone, content_updated_at, created_at, updated_at) VALUES ({}, 'M', 'BD', 'UTC', 1000, 1000, 1000)",
+        fixtures::uid(0xb, 999)
+    )), msg)?
+    {
+        return Err("a database with no cell row accepted a mosque".to_string());
     }
-    Ok(cases.len() + 1)
+    // A mosque of a cell cannot move to a place of another cell.
+    let (_, first) = &cells[0];
+    let id = fixtures::uid(0xb, 101);
+    for (to, sub) in [(country_of[1].as_str(), "NULL"), (country_of[0].as_str(), "'Y2'"), ("ZZ", "NULL")] {
+        if !refused(first.execute_batch(&format!("UPDATE directory_mosque SET country_code = '{to}', subdivision = {sub} WHERE id = {id}")), msg)? {
+            return Err(format!("a mosque of the {} cell moved to {to} {sub}", rs[0]));
+        }
+    }
+    Ok(n as usize + 4)
+}
+
+/// Map changes on a cell that holds mosques: each INSERT into platform_region_country and each
+/// closing of a row is run on SQLite, and the engine's answer (accepted or refused) is compared
+/// with the verified `region::held_of_country_exec` on the map as it would be after the change.
+pub fn run_map_changes(schema: &str) -> Result<usize, String> {
+    use masjiduna_core::region::{held_of_country_exec, MapRow};
+    let c = cell(schema, "bd")?;
+    c.execute_batch("INSERT INTO platform_region_country (country_code, subdivision, region, since) VALUES ('ZZ', 'Z3', 'bd', 1000)").map_err(e)?;
+    for (n, (country, sub)) in [("BD", "NULL"), ("BD", "'13'"), ("ZZ", "'Z3'")].iter().enumerate() {
+        c.execute_batch(&format!(
+            "INSERT INTO directory_mosque (id, name, country_code, subdivision, timezone, content_updated_at, created_at, updated_at) VALUES ({}, 'M', '{country}', {sub}, 'UTC', 1000, 1000, 1000)",
+            fixtures::uid(0xb, 300 + n as u32)
+        ))
+        .map_err(e)?;
+    }
+    let mut names: Vec<String> = vec![String::new()];
+    let mut num = |x: &str| -> u64 {
+        match names.iter().position(|n| n == x) {
+            Some(i) => i as u64,
+            None => {
+                names.push(x.to_string());
+                (names.len() - 1) as u64
+            }
+        }
+    };
+    let held: Vec<(String, String)> = {
+        let mut st = c.prepare("SELECT country_code, COALESCE(subdivision, '') FROM directory_mosque").map_err(e)?;
+        let v = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).map_err(e)?.collect::<Result<_, _>>().map_err(e)?;
+        v
+    };
+    let held: Vec<(u64, u64)> = held.iter().map(|(a, b)| (num(a), num(b))).collect();
+    // (statement, country, the change to the model's rows: Insert(sub, region) or Close(sub))
+    enum Change {
+        Insert(&'static str, &'static str),
+        Close(&'static str),
+    }
+    let steps: [(&str, Change); 8] = [
+        ("BD", Change::Insert("13", "world")),
+        ("BD", Change::Insert("14", "world")),
+        ("BD", Change::Insert("13", "bd")),
+        ("BD", Change::Close("13")),
+        ("ZZ", Change::Close("Z3")),
+        ("BD", Change::Close("")),
+        ("ZZ", Change::Insert("", "world")),
+        ("ZZ", Change::Close("Z3")),
+    ];
+    let msg = "moving them is not built";
+    let mut n = 0;
+    for (country, change) in steps {
+        let rows: Vec<(String, String, String)> = {
+            let mut st = c.prepare("SELECT country_code, subdivision, region FROM platform_region_country WHERE until IS NULL").map_err(e)?;
+            let v = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map_err(e)?.collect::<Result<_, _>>().map_err(e)?;
+            v
+        };
+        let mut after: Vec<(String, String, String)> = rows.clone();
+        let sql = match change {
+            Change::Insert(sub, region) => {
+                after.push((country.into(), sub.into(), region.into()));
+                format!("INSERT INTO platform_region_country (country_code, subdivision, region, since) VALUES ('{country}', '{sub}', '{region}', 1800000000000)")
+            }
+            Change::Close(sub) => {
+                after.retain(|(a, b, _)| !(a == country && b == sub));
+                format!("UPDATE platform_region_country SET until = 1900000000000 WHERE country_code = '{country}' AND subdivision = '{sub}' AND until IS NULL")
+            }
+        };
+        let model_rows: Vec<MapRow> = after.iter().map(|(a, b, r)| MapRow { country: num(a), sub: num(b), region: num(r) }).collect();
+        let model_keeps = held_of_country_exec(&model_rows, num("bd"), &held, num(country));
+        let refused_here = refused(c.execute_batch(&sql), msg)?;
+        if refused_here == model_keeps {
+            return Err(format!("`{sql}`: the engine {}, the verified model says {}", if refused_here { "refused it" } else { "accepted it" }, if model_keeps { "accept" } else { "refuse" }));
+        }
+        n += 1;
+    }
+    Ok(n)
+}
+
+// ---------------------------------------------------------------------------------------
+// Copy a filled cell into a fresh one: what every move, split or merge of cells does.
+// ---------------------------------------------------------------------------------------
+
+fn literal(v: &rusqlite::types::Value) -> String {
+    use rusqlite::types::Value;
+    match v {
+        Value::Null => "NULL".into(),
+        Value::Integer(i) => i.to_string(),
+        Value::Real(f) => format!("{f:?}"),
+        Value::Text(t) => format!("'{}'", t.replace('\'', "''")),
+        Value::Blob(b) => format!("X'{}'", b.iter().map(|x| format!("{x:02x}")).collect::<String>()),
+    }
+}
+
+/// Tables with every parent before its children (a cycle is broken by name order; the copy
+/// checks foreign keys at commit). A home-only table also comes after
+/// identity_actor_residency, which no foreign key says: its trigger reads the residency row.
+fn parents_first(conn: &Connection) -> Result<Vec<String>, String> {
+    let all = masjiduna_sqlite::schema::table_names(conn)?;
+    let mut parents = std::collections::HashMap::new();
+    for t in &all {
+        let mut f = conn.prepare("SELECT DISTINCT \"table\" FROM pragma_foreign_key_list(?1)").map_err(e)?;
+        let mut p: Vec<String> = f.query_map([t], |r| r.get(0)).map_err(e)?.collect::<Result<_, _>>().map_err(e)?;
+        let home: i64 = conn.query_row("SELECT count(*) FROM sqlite_schema WHERE type = 'trigger' AND name = ?1", [format!("{t}_home")], |r| r.get(0)).map_err(e)?;
+        if home > 0 {
+            p.push("identity_actor_residency".to_string());
+        }
+        parents.insert(t.clone(), p.into_iter().filter(|x| x != t).collect::<Vec<_>>());
+    }
+    let mut out: Vec<String> = Vec::new();
+    while out.len() < all.len() {
+        let next = all.iter().find(|t| !out.contains(t) && parents[*t].iter().all(|p| out.contains(p))).or_else(|| all.iter().find(|t| !out.contains(t)));
+        out.push(next.ok_or("no table")?.clone());
+    }
+    Ok(out)
+}
+
+/// T1: fill every table of a cell, copy every row into a newly provisioned cell of the same
+/// region through the engine's own checks (a row in a later state walks its lifecycle moves;
+/// rows go in rowid order, which for schedule_revision is seq order), and compare the two cells
+/// row for row by primary key. A row that the target's own triggers refuse is a blocker.
+pub fn run_copy(schema: &str) -> Result<usize, String> {
+    let src = crate::build(schema, None)?;
+    fill(&src, &lit("ACTOR"))?;
+    // The fill runs with foreign keys off, so a few fixture rows name a parent it did not insert.
+    // A real cell has none (the adapter keeps foreign keys on): they are removed, and so are rows
+    // that then lose their parent, until the source is a valid cell. Only the source's triggers
+    // are dropped for this, so that permanent rows can be removed; the copy goes into a cell
+    // that has every trigger.
+    let triggers: Vec<String> = {
+        let mut st = src.prepare("SELECT name FROM sqlite_schema WHERE type = 'trigger'").map_err(e)?;
+        let v = st.query_map([], |r| r.get(0)).map_err(e)?.collect::<Result<_, _>>().map_err(e)?;
+        v
+    };
+    for t in triggers {
+        src.execute_batch(&format!("DROP TRIGGER {t}")).map_err(e)?;
+    }
+    let mut pruned = 0usize;
+    loop {
+        let dangling: Vec<(String, i64)> = {
+            let mut st = src.prepare("SELECT \"table\", rowid FROM pragma_foreign_key_check").map_err(e)?;
+            let v = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).map_err(e)?.collect::<Result<_, _>>().map_err(e)?;
+            v
+        };
+        if dangling.is_empty() {
+            break;
+        }
+        for (t, r) in dangling {
+            src.execute_batch(&format!("DELETE FROM {t} WHERE rowid = {r}")).map_err(|x| format!("pruning {t}: {x}"))?;
+            pruned += 1;
+        }
+    }
+    if pruned > 20 {
+        return Err(format!("{pruned} fixture rows had no parent: the fill is not a usable source"));
+    }
+    let kept = |_: &str| String::new();
+    let dst = cell(schema, "bd")?;
+    // The lifecycles as the migrations define them, loaded before any row is copied.
+    let lifecycles = masjiduna_sqlite::lifecycle::load(&dst)?;
+    dst.execute_batch("PRAGMA defer_foreign_keys = ON; BEGIN").map_err(e)?;
+    let mut blockers: Vec<String> = Vec::new();
+    let mut copied = 0;
+    // The ledger is each cell's own: the target ran the same files itself.
+    let own = ["platform_schema_migration"];
+    for t in parents_first(&dst)? {
+        if own.contains(&t.as_str()) {
+            continue;
+        }
+        let mut st = src.prepare(&format!("SELECT * FROM {t}{} ORDER BY rowid", kept(&t))).map_err(e)?;
+        let names: Vec<String> = st.column_names().map(|x| x.to_string()).collect();
+        let n = names.len();
+        let mut q = st.query([]).map_err(e)?;
+        let mut rows = Vec::new();
+        while let Some(r) = q.next().map_err(e)? {
+            rows.push((0..n).map(|i| r.get(i)).collect::<Result<Vec<rusqlite::types::Value>, _>>().map_err(e)?);
+        }
+        let mut pk = dst.prepare("SELECT name FROM pragma_table_info(?1) WHERE pk > 0 ORDER BY pk").map_err(e)?;
+        let pk: Vec<String> = pk.query_map([&t], |r| r.get(0)).map_err(e)?.collect::<Result<_, _>>().map_err(e)?;
+        for row in rows {
+            let cond: Vec<String> = pk
+                .iter()
+                .map(|c| {
+                    let i = names.iter().position(|x| x == c).unwrap_or(0);
+                    if row[i] == rusqlite::types::Value::Null { format!("{c} IS NULL") } else { format!("{c} = {}", literal(&row[i])) }
+                })
+                .collect();
+            let have: i64 = dst.query_row(&format!("SELECT count(*) FROM {t} WHERE {}", if cond.is_empty() { "0".into() } else { cond.join(" AND ") }), [], |r| r.get(0)).map_err(e)?;
+            if have > 0 {
+                continue; // a seeded row: compared below
+            }
+            let pairs: Vec<(String, String)> = names.iter().cloned().zip(row.iter().map(literal)).collect();
+            dst.execute_batch("SAVEPOINT one").map_err(e)?;
+            let lc = lifecycles.iter().find(|l| l.table == t);
+            match crate::walk::insert_with(&dst, lc, &t, &pairs) {
+                Ok(()) => {
+                    dst.execute_batch("RELEASE one").map_err(e)?;
+                    copied += 1;
+                }
+                Err(f) => {
+                    dst.execute_batch("ROLLBACK TO one; RELEASE one").map_err(e)?;
+                    blockers.push(format!("{t}: {}", f.text()));
+                }
+            }
+        }
+    }
+    let dangling = |c: &Connection| -> Result<Vec<String>, String> {
+        let mut st = c.prepare("SELECT \"table\", \"parent\", count(*) FROM pragma_foreign_key_check GROUP BY 1, 2").map_err(e)?;
+        let v: Vec<String> = st
+            .query_map([], |r| Ok(format!("{} -> {} ({} rows)", r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?)))
+            .map_err(e)?
+            .collect::<Result<_, _>>()
+            .map_err(e)?;
+        Ok(v)
+    };
+    let in_copy = dangling(&dst)?;
+    if !in_copy.is_empty() {
+        blockers.push(format!("dangling foreign keys in the copy: {}", in_copy.join(", ")));
+    }
+    if let Err(x) = dst.execute_batch("COMMIT") {
+        blockers.push(format!("commit (deferred foreign keys): {x}"));
+        let _ = dst.execute_batch("ROLLBACK");
+    }
+    if !blockers.is_empty() {
+        return Err(format!("the copy is refused for {} rows: {}", blockers.len(), blockers.join("; ")));
+    }
+    let rows_of = |c: &Connection, t: &str, filter: &str| -> Result<Vec<String>, String> {
+        let mut st = c.prepare(&format!("SELECT * FROM {t}{filter}")).map_err(e)?;
+        let n = st.column_count();
+        let mut q = st.query([]).map_err(e)?;
+        let mut v = Vec::new();
+        while let Some(r) = q.next().map_err(e)? {
+            let row: Vec<rusqlite::types::Value> = (0..n).map(|i| r.get(i)).collect::<Result<_, _>>().map_err(e)?;
+            v.push(format!("{row:?}"));
+        }
+        v.sort();
+        Ok(v)
+    };
+    let mut differ = Vec::new();
+    for t in masjiduna_sqlite::schema::table_names(&src)? {
+        if !own.contains(&t.as_str()) && rows_of(&src, &t, &kept(&t))? != rows_of(&dst, &t, "")? {
+            differ.push(t.clone());
+        }
+    }
+    if !differ.is_empty() {
+        return Err(format!("after the copy these tables differ: {}", differ.join(", ")));
+    }
+    Ok(copied)
 }
 
 // ---------------------------------------------------------------------------------------
@@ -468,8 +781,6 @@ fn cell(schema: &str, region: &str) -> Result<Connection, String> {
     let mut conn = masjiduna_sqlite::connection::open_memory()?;
     masjiduna_sqlite::run::migrate_files(&mut conn, &crate::files(schema, None)?).map_err(|x| x.0)?;
     masjiduna_sqlite::run::provision(&conn, region, 1000).map_err(|x| x.0)?;
-    // DE is given to the other region for this test only.
-    conn.execute_batch("INSERT INTO platform_region_country (country_code, region, since) VALUES ('DE', 'eu', 1000)").map_err(e)?;
     Ok(conn)
 }
 
@@ -488,10 +799,11 @@ fn ledger_entries(conn: &Connection) -> Result<Vec<Entry>, String> {
 pub fn run_two_cells(schema: &str) -> Result<usize, String> {
     let bd = cell(schema, "bd")?;
     let eu = cell(schema, "eu")?;
-    // The fleet rule: both ledgers are prefixes of the same files.
+    let world = cell(schema, "world")?;
+    // The fleet rule: every cell's ledger is a prefix of the same files.
     let files: Vec<Entry> = crate::files(schema, None)?.iter().map(|f| Entry { version: f.version.0, sum: f.checksum() }).collect();
-    if !fleet_check_exec(&files, &vec![ledger_entries(&bd)?, ledger_entries(&eu)?]) {
-        return Err("the two cells' ledgers are not prefixes of the same files".to_string());
+    if !fleet_check_exec(&files, &vec![ledger_entries(&bd)?, ledger_entries(&eu)?, ledger_entries(&world)?]) {
+        return Err("the cells' ledgers are not prefixes of the same files".to_string());
     }
     let (a, a_id) = (lit("ACTOR"), id_of("ACTOR")?);
     let mosque = fixtures::uid(0xb, 7);
@@ -588,6 +900,9 @@ pub const LAW_LOOKUPS: &[&str] = &[
     "platform_region",
 ];
 
+/// The number of officially assigned ISO 3166-1 alpha-2 codes in the list that was read.
+const ISO_CODES: i64 = 249;
+
 pub fn region_type_rules(conn: &Connection) -> Result<Vec<String>, String> {
     let mut out = Vec::new();
     let tables = masjiduna_sqlite::schema::table_names(conn)?;
@@ -644,6 +959,23 @@ pub fn region_type_rules(conn: &Connection) -> Result<Vec<String>, String> {
             if n != 0 {
                 out.push(format!("{t}.{c} names an actor that is not seeded, in a table that is the same in every cell"));
             }
+        }
+    }
+    // Every ISO 3166-1 alpha-2 code has exactly one current row (249 codes, the list read on
+    // 2026-11-28; database-design.md, section 18).
+    let (rows, codes): (i64, i64) = conn
+        .query_row("SELECT count(*), count(DISTINCT country_code) FROM platform_region_country WHERE until IS NULL AND subdivision = ''", [], |r| Ok((r.get(0)?, r.get(1)?)))
+        .map_err(e)?;
+    if rows != ISO_CODES || codes != ISO_CODES {
+        out.push(format!("platform_region_country has {rows} current whole-country rows for {codes} codes; expected one for each of the {ISO_CODES} ISO codes"));
+    }
+    // No trigger and no CHECK names a region: regions are rows, so a region added later is
+    // treated like the first ones.
+    for code in regions(conn)? {
+        let mut st = conn.prepare("SELECT name FROM sqlite_schema WHERE type IN ('table', 'trigger') AND sql LIKE ?1").map_err(e)?;
+        let hits: Vec<String> = st.query_map([format!("%'{code}'%")], |r| r.get(0)).map_err(e)?.collect::<Result<_, _>>().map_err(e)?;
+        for h in hits {
+            out.push(format!("{h} names the region '{code}' in its SQL"));
         }
     }
     for l in LAW_LOOKUPS {

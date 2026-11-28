@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 //! One status machine over data: a number of states, an initial state, and a list of moves
 //! (from, event, to). Every status column of the schema is governed by one such machine. The
 //! machines themselves are in `lifecycles.rs`; the database holds the same machines as rows of

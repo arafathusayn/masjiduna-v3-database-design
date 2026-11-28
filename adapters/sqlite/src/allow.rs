@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 //! The allow-list: the first of the two checks on a migration file.
 //!
 //! This is ordinary Rust. Verus does not check it. It refuses every statement that is not one of
@@ -16,6 +17,9 @@ pub enum Allowed {
     AddConstraint(String),
     DropConstraint(String),
     Insert(String),
+    /// `UPDATE t SET until = <integer> WHERE c = <literal> AND ... AND until IS NULL`: the
+    /// closing of current rows of a table with history. The runner checks that `t` is one.
+    CloseHistory(String),
 }
 
 /// The ledger table. Only the runner writes it.
@@ -157,8 +161,48 @@ pub fn classify(st: &Statement) -> Result<Allowed, String> {
             }
             Ok(Allowed::Insert(table))
         }
+        "UPDATE" => close_history(t),
         other => Err(format!("a statement that starts with {other} is not allowed")),
     }
+}
+
+/// The one UPDATE form: `UPDATE t SET until = <integer> WHERE` followed by `c = <literal>`
+/// terms and `until IS NULL`, joined by AND. Nothing else: no other column, no expression, no
+/// subquery, no OR.
+fn close_history(t: &[Tok]) -> Result<Allowed, String> {
+    let table = name_at(t, 1, "UPDATE")?;
+    let refuse = || Err(format!("UPDATE {table} is not allowed; the only UPDATE is `UPDATE {table} SET until = <integer> WHERE c = <literal> AND ... AND until IS NULL`"));
+    let head = word_at(t, 2) == "SET" && word_at(t, 3) == "UNTIL" && t.get(4).map(|x| is_punct(x, "=")).unwrap_or(false);
+    let when = t.get(5).map(|x| x.k == K::Num).unwrap_or(false) && word_at(t, 6) == "WHERE";
+    if !head || !when {
+        return refuse();
+    }
+    let mut i = 7;
+    let mut current = false;
+    loop {
+        if word_at(t, i) == "UNTIL" && word_at(t, i + 1) == "IS" && word_at(t, i + 2) == "NULL" {
+            current = true;
+            i += 3;
+        } else if t.get(i).map(|x| x.k == K::Word).unwrap_or(false)
+            && t.get(i + 1).map(|x| is_punct(x, "=")).unwrap_or(false)
+            && t.get(i + 2).map(|x| x.k == K::Str || x.k == K::Num).unwrap_or(false)
+        {
+            i += 3;
+        } else {
+            return refuse();
+        }
+        if i == t.len() {
+            break;
+        }
+        if word_at(t, i) != "AND" {
+            return refuse();
+        }
+        i += 1;
+    }
+    if !current {
+        return Err(format!("UPDATE {table} must close only current rows: its WHERE needs `until IS NULL`"));
+    }
+    Ok(Allowed::CloseHistory(table))
 }
 
 /// Checks every statement of a file. The first refused statement refuses the whole file.

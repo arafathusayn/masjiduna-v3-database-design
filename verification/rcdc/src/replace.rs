@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 //! `INSERT OR REPLACE` and `UPDATE OR REPLACE` against rows that a trigger keeps.
 //!
 //! REPLACE resolves a key conflict by deleting the old row. SQLite fires the BEFORE DELETE

@@ -1,16 +1,18 @@
-//! Model of the presence protocol between two cells: the person's home cell and a cell that holds
-//! a stub of the person.
+// SPDX-License-Identifier: AGPL-3.0-only
+//! Model of the presence protocol between a person's home cell and any number of other cells
+//! that hold a stub of the person.
 //!
-//! Schema objects: `identity_actor_presence` (home cell, home-only), `identity_actor` and
-//! `identity_actor_residency` (the stub in the other cell), the foreign keys to identity_actor
-//! that make a row in the other cell name only actors that exist there.
+//! Schema objects: `identity_actor_presence` (home cell, home-only: one row for each other cell
+//! that holds a stub), `identity_actor` and `identity_actor_residency` (the stub in each other
+//! cell), the foreign keys to identity_actor that make a row in a cell name only actors that
+//! exist there.
 //!
 //! No database can order writes in two files, so the order is a protocol of the application:
-//! the home cell writes the presence row before the other cell creates the stub. The model proves
-//! that, kept in that order, every stub has a presence row, and that an erasure which walks the
-//! presence rows leaves nothing that names the person in either cell. Every step may be the last
-//! one before a stop. The runner tests the protocol on two database files, and runs the wrong
-//! order to show that the test can fail.
+//! the home cell writes the presence row for a cell before that cell creates the stub. The model
+//! proves that, kept in that order, every stub has a presence row, and that an erasure which
+//! walks the presence rows leaves nothing that names the person in any cell. Every step may be
+//! the last one before a stop. The runner tests the protocol on database files, and runs the
+//! wrong order to show that the test can fail.
 use crate::erasure::*;
 use vstd::prelude::*;
 
@@ -18,56 +20,65 @@ verus! {
 
 pub struct Cells {
     pub home: Db,
-    pub other: Db,
+    /// The other cells, by region.
+    pub others: Map<int, Db>,
     /// Actors whose home is the home cell.
     pub homed: Set<int>,
-    /// identity_actor_presence rows in the home cell for the other cell.
-    pub presence: Set<int>,
-    /// Stubs in the other cell.
-    pub stubs: Set<int>,
+    /// identity_actor_presence rows in the home cell: (actor, other cell).
+    pub presence: Set<(int, int)>,
+    /// Stubs: (actor, other cell).
+    pub stubs: Set<(int, int)>,
 }
 
-/// A row of the other cell may name an actor of the home cell only if that actor has a stub
+/// A row of another cell may name an actor of the home cell only if that actor has a stub
 /// there: the foreign key to identity_actor.
 pub open spec fn rows_name_stubs(c: Cells) -> bool {
-    forall|k: nat, a: int|
-        c.other.rows.dom().contains(k) && c.homed.contains(a) && #[trigger] names(c.other.rows[k], a) ==> c.stubs.contains(a)
+    forall|o: int, k: nat, a: int|
+        c.others.dom().contains(o) && c.others[o].rows.dom().contains(k) && c.homed.contains(a) && #[trigger] names(
+            c.others[o].rows[k],
+            a,
+        ) ==> c.stubs.contains((a, o))
+}
+
+pub open spec fn others_wf(others: Map<int, Db>) -> bool {
+    forall|o: int| others.dom().contains(o) ==> wf(#[trigger] others[o]) && ledger_wf(others[o])
 }
 
 pub open spec fn inv(c: Cells) -> bool {
     &&& c.stubs.subset_of(c.presence)
     &&& rows_name_stubs(c)
     &&& wf(c.home) && ledger_wf(c.home)
-    &&& wf(c.other) && ledger_wf(c.other)
+    &&& others_wf(c.others)
     &&& !c.homed.contains(erased_actor())
 }
 
 // The steps. Each one is a transition that the application may make; a stop may come after any.
 
-/// The home cell writes a presence row (with its basis: the trigger asks for a consent when the
-/// mechanism needs one).
-pub open spec fn write_presence(c: Cells, a: int) -> Cells {
-    Cells { presence: c.presence.insert(a), ..c }
+/// The home cell writes a presence row for cell `o` (with its basis: the trigger asks for a
+/// consent when the mechanism needs one).
+pub open spec fn write_presence(c: Cells, a: int, o: int) -> Cells {
+    Cells { presence: c.presence.insert((a, o)), ..c }
 }
 
-/// The other cell creates the stub. Allowed by the protocol only after the presence row.
-pub open spec fn create_stub_allowed(c: Cells, a: int) -> bool {
-    c.presence.contains(a)
+/// Cell `o` creates the stub. Allowed by the protocol only after the presence row.
+pub open spec fn create_stub_allowed(c: Cells, a: int, o: int) -> bool {
+    c.presence.contains((a, o))
 }
 
-pub open spec fn create_stub(c: Cells, a: int) -> Cells {
-    Cells { stubs: c.stubs.insert(a), ..c }
+pub open spec fn create_stub(c: Cells, a: int, o: int) -> Cells {
+    Cells { stubs: c.stubs.insert((a, o)), ..c }
 }
 
-/// The other cell writes a row (a review, a follow, an audit row). Its foreign keys hold.
-pub open spec fn add_row_allowed(c: Cells, k: nat, r: Row) -> bool {
-    &&& !c.other.rows.dom().contains(k)
+/// Cell `o` writes a row (a review, a follow, an audit row). Its foreign keys hold.
+pub open spec fn add_row_allowed(c: Cells, o: int, k: nat, r: Row) -> bool {
+    &&& c.others.dom().contains(o)
+    &&& !c.others[o].rows.dom().contains(k)
     &&& row_wf(r)
-    &&& forall|a: int| c.homed.contains(a) && names(r, a) ==> c.stubs.contains(a)
+    &&& forall|a: int| c.homed.contains(a) && names(r, a) ==> c.stubs.contains((a, o))
 }
 
-pub open spec fn add_row(c: Cells, k: nat, r: Row) -> Cells {
-    Cells { other: Db { rows: c.other.rows.insert(k, r), ..c.other }, ..c }
+pub open spec fn add_row(c: Cells, o: int, k: nat, r: Row) -> Cells {
+    Cells { others: c.others.insert(o, Db { rows: c.others[o].rows.insert(k, r), ..c.others[o] }), ..c }
 }
 
 /// Erasure, in the home cell.
@@ -75,73 +86,65 @@ pub open spec fn erase_home(c: Cells, a: int) -> Cells {
     Cells { home: erase(c.home, a), ..c }
 }
 
-/// Erasure carried along the presence row to the other cell: revoke, delete, mark the stub
-/// erased, release.
-pub open spec fn erase_other(c: Cells, a: int) -> Cells {
-    if c.presence.contains(a) {
-        Cells { other: erase(c.other, a), ..c }
+/// Erasure carried along the presence rows to every other cell they name: revoke, delete, mark
+/// the stub erased, release.
+pub open spec fn walk_cell(c: Cells, a: int, o: int, d: Db) -> Db {
+    if c.presence.contains((a, o)) {
+        erase(d, a)
     } else {
-        c
+        d
     }
+}
+
+pub open spec fn erase_others(c: Cells, a: int) -> Cells {
+    Cells { others: c.others.map_entries(|o: int, d: Db| walk_cell(c, a, o, d)), ..c }
 }
 
 // The invariant holds after every step.
 
-pub proof fn theorem_write_presence_keeps_inv(c: Cells, a: int)
+pub proof fn theorem_write_presence_keeps_inv(c: Cells, a: int, o: int)
     requires
         inv(c),
     ensures
-        inv(write_presence(c, a)),
+        inv(write_presence(c, a, o)),
 {
 }
 
-pub proof fn theorem_create_stub_keeps_inv(c: Cells, a: int)
+pub proof fn theorem_create_stub_keeps_inv(c: Cells, a: int, o: int)
     requires
         inv(c),
-        create_stub_allowed(c, a),
+        create_stub_allowed(c, a, o),
     ensures
-        inv(create_stub(c, a)),
+        inv(create_stub(c, a, o)),
 {
-    let n = create_stub(c, a);
+    let n = create_stub(c, a, o);
     assert(n.stubs.subset_of(n.presence));
 }
 
-pub proof fn theorem_add_row_keeps_inv(c: Cells, k: nat, r: Row)
+pub proof fn theorem_add_row_keeps_inv(c: Cells, o: int, k: nat, r: Row)
     requires
         inv(c),
-        add_row_allowed(c, k, r),
+        add_row_allowed(c, o, k, r),
     ensures
-        inv(add_row(c, k, r)),
+        inv(add_row(c, o, k, r)),
 {
-    let n = add_row(c, k, r);
-    assert forall|j: nat, a: int|
-        n.other.rows.dom().contains(j) && n.homed.contains(a) && #[trigger] names(n.other.rows[j], a) implies n.stubs.contains(a) by {
-        if j != k {
-            assert(c.other.rows[j] == n.other.rows[j]);
+    let n = add_row(c, o, k, r);
+    assert forall|p: int, j: nat, a: int|
+        n.others.dom().contains(p) && n.others[p].rows.dom().contains(j) && n.homed.contains(a) && #[trigger] names(
+            n.others[p].rows[j],
+            a,
+        ) implies n.stubs.contains((a, p)) by {
+        if p != o || j != k {
+            assert(c.others[p].rows[j] == n.others[p].rows[j]);
         }
     }
-    assert forall|j: nat| n.other.rows.dom().contains(j) implies row_wf(#[trigger] n.other.rows[j]) by {
-        if j != k {
-            assert(c.other.rows[j] == n.other.rows[j]);
-        }
-    }
-}
-
-proof fn lemma_erase_keeps_stub_rule(c: Cells, a: int)
-    requires
-        inv(c),
-        a != erased_actor(),
-        c.presence.contains(a),
-    ensures
-        rows_name_stubs(erase_other(c, a)),
-{
-    let n = erase_other(c, a);
-    assert forall|k: nat, b: int|
-        n.other.rows.dom().contains(k) && n.homed.contains(b) && #[trigger] names(n.other.rows[k], b) implies n.stubs.contains(b) by {
-        if b != a {
-            lemma_erased_row_names_only_old(c.other, a, k, b);
-        } else {
-            theorem_erase_is_complete(c.other, a);
+    assert forall|p: int| n.others.dom().contains(p) implies wf(#[trigger] n.others[p]) && ledger_wf(n.others[p]) by {
+        if p == o {
+            assert forall|j: nat| n.others[p].rows.dom().contains(j) implies row_wf(#[trigger] n.others[p].rows[j]) by {
+                if j != k {
+                    assert(c.others[p].rows[j] == n.others[p].rows[j]);
+                }
+            }
         }
     }
 }
@@ -175,59 +178,92 @@ pub proof fn theorem_erase_keeps_inv(c: Cells, a: int)
         a != erased_actor(),
     ensures
         inv(erase_home(c, a)),
-        inv(erase_other(c, a)),
+        inv(erase_others(c, a)),
 {
     theorem_erase_is_complete(c.home, a);
-    if c.presence.contains(a) {
-        theorem_erase_is_complete(c.other, a);
-        lemma_erase_keeps_stub_rule(c, a);
+    let n = erase_others(c, a);
+    assert forall|o: int| n.others.dom().contains(o) implies wf(#[trigger] n.others[o]) && ledger_wf(n.others[o]) by {
+        assert(n.others[o] == walk_cell(c, a, o, c.others[o]));
+        if c.presence.contains((a, o)) {
+            theorem_erase_is_complete(c.others[o], a);
+        }
+    }
+    assert forall|o: int, k: nat, b: int|
+        n.others.dom().contains(o) && n.others[o].rows.dom().contains(k) && n.homed.contains(b) && #[trigger] names(
+            n.others[o].rows[k],
+            b,
+        ) implies n.stubs.contains((b, o)) by {
+        assert(n.others[o] == walk_cell(c, a, o, c.others[o]));
+        if c.presence.contains((a, o)) {
+            if b != a {
+                lemma_erased_row_names_only_old(c.others[o], a, k, b);
+            } else {
+                theorem_erase_is_complete(c.others[o], a);
+            }
+        }
     }
 }
 
 /// The theorem: from any state the steps can reach, an erasure that walks the presence rows
-/// leaves nothing in either cell that names the person.
+/// leaves nothing in any cell that names the person.
 pub proof fn theorem_walk_erases_everywhere(c: Cells, a: int)
     requires
         inv(c),
         c.homed.contains(a),
     ensures
-        clean(erase_other(erase_home(c, a), a).home, a),
-        clean(erase_other(erase_home(c, a), a).other, a),
+        clean(erase_others(erase_home(c, a), a).home, a),
+        forall|o: int|
+            erase_others(erase_home(c, a), a).others.dom().contains(o) ==> clean(
+                #[trigger] erase_others(erase_home(c, a), a).others[o],
+                a,
+            ),
 {
     assert(a != erased_actor());
     let h = erase_home(c, a);
+    let n = erase_others(h, a);
     theorem_erase_is_complete(c.home, a);
-    if c.presence.contains(a) {
-        theorem_erase_is_complete(c.other, a);
-    } else {
-        // no presence row, so no stub, so no row of the other cell names the person
-        assert forall|k: nat| h.other.rows.dom().contains(k) implies !names(#[trigger] h.other.rows[k], a) by {
-            if names(h.other.rows[k], a) {
-                assert(c.stubs.contains(a));
+    assert forall|o: int| n.others.dom().contains(o) implies clean(#[trigger] n.others[o], a) by {
+        assert(n.others[o] == walk_cell(h, a, o, h.others[o]));
+        assert(h.others[o] == c.others[o]);
+        if c.presence.contains((a, o)) {
+            theorem_erase_is_complete(c.others[o], a);
+        } else {
+            // no presence row for o, so no stub there, so no row of o names the person
+            assert forall|k: nat| c.others[o].rows.dom().contains(k) implies !names(#[trigger] c.others[o].rows[k], a) by {
+                if names(c.others[o].rows[k], a) {
+                    assert(c.stubs.contains((a, o)));
+                }
             }
         }
     }
 }
 
 /// Without the protocol's order a stub can exist with no presence row, and then the walk misses
-/// the other cell: the order is what the theorem rests on.
-pub proof fn witness_stub_before_presence_is_missed(c: Cells, a: int, k: nat)
+/// that cell: the order is what the theorem rests on.
+pub proof fn witness_stub_before_presence_is_missed(c: Cells, a: int, o: int, k: nat)
     requires
         inv(c),
         c.homed.contains(a),
-        !c.presence.contains(a),
-        !c.other.rows.dom().contains(k),
+        !c.presence.contains((a, o)),
+        c.others.dom().contains(o),
+        !c.others[o].rows.dom().contains(k),
     ensures
         ({
-            let wrong = add_row(create_stub(c, a), k, Row { permanent: false, deletes: true, owner: Some(a), actors: seq![], personal_of: Some(a), active: true });
-            !clean(erase_other(erase_home(wrong, a), a).other, a)
+            let wrong = add_row(
+                create_stub(c, a, o),
+                o,
+                k,
+                Row { permanent: false, deletes: true, owner: Some(a), actors: seq![], personal_of: Some(a), active: true },
+            );
+            !clean(erase_others(erase_home(wrong, a), a).others[o], a)
         }),
 {
     let r = Row { permanent: false, deletes: true, owner: Some(a), actors: seq![], personal_of: Some(a), active: true };
-    let wrong = add_row(create_stub(c, a), k, r);
-    let done = erase_other(erase_home(wrong, a), a);
-    assert(done.other.rows.dom().contains(k));
-    assert(done.other.rows[k] == r);
+    let wrong = add_row(create_stub(c, a, o), o, k, r);
+    let done = erase_others(erase_home(wrong, a), a);
+    assert(done.others[o] == walk_cell(erase_home(wrong, a), a, o, wrong.others[o]));
+    assert(done.others[o].rows.dom().contains(k));
+    assert(done.others[o].rows[k] == r);
     assert(names(r, a));
 }
 

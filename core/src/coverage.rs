@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 //! The verified RC/DC judge.
 //!
 //! An observation is one test row: the value the engine gave each condition and what the

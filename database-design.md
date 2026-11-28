@@ -294,14 +294,17 @@ row per mosque per day forever.
 
 **Policy: additive only.** A migration may add a table, a nullable column (or a NOT NULL column
 with a default), a non-unique index, a view, a trigger on a new table, rows, and a wider closed set.
-It may never drop, rename or narrow anything.
+It may close current rows of a table with history (`UPDATE t SET until = <integer> WHERE ... AND
+until IS NULL`, nothing else; the runner checks that `t` has `since`, `until`, a `_fixed`
+trigger over every other column, and residency `same_everywhere`, so rows about people are never
+closed by a migration). It may never drop, rename or narrow anything.
 
 **Four checks, all required.** In `masjiduna_ports::migration::migrate`, written once against
 the ports:
 
 1. The verified ledger decision `plan_exec`: the files are numbered 1, 2, 3 without a gap, and
    every ledger row matches its file's version and SHA-256. Otherwise nothing runs.
-2. The adapter's allow-list: only the statement forms above; no `UPDATE`, `DELETE`, `PRAGMA`,
+2. The adapter's allow-list: only the statement forms above; no other `UPDATE`, no `DELETE`, `PRAGMA`,
    `ATTACH`, `INSERT OR`, `ON CONFLICT`, `WITH`, virtual table, `IF NOT EXISTS`, `sqlite_` name
    or write into the ledger; a trigger body may only `SELECT`.
 3. A dry run on an empty copy of the schema, judged by the verified gate `admitted_exec`.
@@ -433,8 +436,9 @@ Each item needs the owner. None is settled by this design.
    - `mcp_task.status`: completed, failed, cancelled.
 
    The list can still change, by editing the baseline, until the first real apply.
-6. **The launch policies** in `0002_launch_access_policies.sql`. Each is traced to the spec. No
-   proof judges rows; people must read them.
+6. **The launch policies** in `0002_launch_access_policies.sql`. Each is traced to the spec,
+   except policy 12 (`stub.standing`, item 11), which is not from the spec and needs the owner's
+   confirmation. No proof judges rows; people must read them.
 7. **OAuth tokens.** Only the SHA-256 of an access or refresh token is stored. Whether the
    server issues its own tokens or only checks tokens of an outside authorization server decides
    whether `mcp_token` is used at all.
@@ -446,27 +450,32 @@ Each item needs the owner. None is settled by this design.
 10. **The unclear legacy columns** in `legacy-map.md`: the user name fields and profile image,
    the old notifications, the prayer time history, and two columns of the old mosques and
    profiles.
-11. **Regions** (section 18). Which cells exist and which country maps to which, and whether one
-   cell takes every country with no row; what decides a person's home region (declared
-   residence, citizenship, or where they are); how sign-in finds the home cell; whether a
-   platform role holds in one cell or in all (today a role given at home does not reach a stub);
-   a suspension or erasure fails open abroad until the application carries it along the
-   presence rows.
-
-   **Recommended, not built (the owner has not decided): a stub starts blocked until the home
-   cell confirms it.** It needs no schema change and can be added later as rows only: the
-   operators `present` and `absent` exist, attributes and policies are rows, and
-   `access_subject_attribute` has `valid_until`. The rows would be:
-
-   - an assigned subject attribute for good standing, written in the other cell when the home
-     cell confirms the person (the home cell is asked at that moment anyway, because it writes
-     the presence row first), with a `valid_until` so that it lapses unless it is renewed;
-   - one deny policy for an actor whose `home_region` differs from `cell_region`, who has no
-     current good standing, on an action whose `account_required` is 1.
-
-   The expiry bounds the time during which a later suspension at home is not seen abroad. The
-   cost: one confirmation from the home cell on first use abroad, and a renewal before each
-   expiry.
+11. **Regions** (section 18).
+   - **The country map is the reviewer's default, not the owner's choice.** Every ISO 3166-1
+     code has a region: BD to `bd`; the 27 EU member states and Iceland, Liechtenstein and
+     Norway to `eu`; the other 218 to `world`. Open for the owner and a lawyer: the United
+     Kingdom (where its mosques belong), Switzerland, the parts of EU states that have their own
+     code (for example Åland, French Guiana, Guadeloupe, Martinique, Mayotte, Réunion and
+     Saint-Martin, all `world` today), and Kosovo (`XK`, a user-assigned code, not in the list).
+     Check the split before launch.
+   - **A mapping changes freely only until a cell holds rows of it.** After that a cell refuses
+     any change to the map, an INSERT or a closing, after which a mosque it holds would no longer
+     resolve to its region (`platform_region_country_keeps_held_insert` and `_until`). Moving
+     those rows is not built (18.7).
+   - **Subdivisions.** Whether the application records the subdivision of every mosque from
+     launch. A split by subdivision reaches only mosques whose subdivision is saved (18.7).
+   - Whether the map rule should also refuse a split while this cell holds mosques of that
+     country with no subdivision saved. Not built.
+   - What decides a person's home region (declared residence, citizenship, or where they are);
+     how sign-in finds the home cell; whether a platform role holds in one cell or in all (today
+     a role given at home does not reach a stub).
+   - **A suspension abroad.** Policy 12 (`stub.standing`) blocks a stub until the home cell
+     confirms the person: it denies an action that needs an account to an actor whose home
+     region is not this cell's and who has no current `good_standing`. The home cell writes that
+     attribute when it confirms the person, with a `valid_until`. A suspension at home is
+     therefore seen abroad at the latest when the standing lapses, and at once when the
+     application carries it along the presence rows. The lifetime is the owner's to set; the
+     cost is one confirmation on first use abroad and one before each expiry.
 12. **For a lawyer.** Whether the Act of 2026, its regulations or the National Data Management
    Act, 2026 require a copy in Bangladesh for any class of data held here; the basis for each
    stub transfer; the legal class of each column (our working assignment today); whether staff
@@ -476,8 +485,8 @@ Each item needs the owner. None is settled by this design.
    actor id is version 7 (the creation time stays in the tombstone's id); one shared MCP entry
    (a client can see the home region of the person who authorised it); after erasure the person
    is released, not kept as an unknown identifier.
-14. **Retention and erasure technique.** The retention period of each table (`privacy_retention`
-   has no values yet); erasure by ledger replay, as built, or by per-actor keys; what to keep
+14. **Retention and erasure technique.** The retention period of each table, by default and for
+   each jurisdiction whose law differs (`privacy_retention` has no values yet); erasure by ledger replay, as built, or by per-actor keys; what to keep
    after erasure and on what ground.
 
 ## 14. Verification
@@ -903,10 +912,21 @@ what stays with the application, the operators and a lawyer.
 A **cell** is one database for one region. Each cell is seeded with the same migrations and
 provisioned once with its region (`migrate <db> <dir> --region <code>`), which writes the one
 row of `platform_cell`. Bangladesh (`bd`) is the first region; `eu` is seeded as the second.
-Countries map to regions in `platform_region_country`.
+Every other country maps to `world`. Countries map to regions in `platform_region_country`:
+one current row for each ISO 3166-1 code (249, from the iso-codes data of the Debian project,
+read 2026-11-28 and checked against the Wikipedia list the same day; the EU list from the EU's
+own site and the EEA from the European Parliament's fact sheet, the same day). A row may also
+name a **subdivision** (the part of an ISO 3166-2 code after the hyphen); it wins over the
+country's row for the mosques in that subdivision, so one country can be split across cells.
+A subdivision with no row of its own is checked for shape only, and goes with its country.
 
-- **A mosque lives in the cell of its country, and only there.** `directory_mosque` refuses an
-  insert, and a change of country, when the country does not map to this cell's region. The
+- **A mosque lives in the cell of its place, and only there.** `directory_mosque` refuses an
+  insert, and a change of country or subdivision, when the most specific current row for its
+  place (the subdivision's, else the country's) does not name this cell's region. The core
+  proves that, with one current row for each key, no place is accepted by two regions
+  (`region.rs`); the runner compares that resolver with the triggers for every region. A change
+  to the map is refused too when a mosque this cell holds would no longer resolve here; the core
+  proves that checking the mosques of the changed country is enough. The
   shape of a country code (two capital letters) is not a CHECK on `directory_mosque` any more:
   the region trigger decides first, and a country is valid only as a key of
   `platform_region_country`, whose own CHECKs hold the shape.
@@ -1068,8 +1088,9 @@ those columns moved. On both cells the verified model's decision for each row (g
 revoked or not) is compared with what the engine did.
 
 **Across cells**, revocation and release run in the home cell and then in every cell that the
-presence rows name. The protocol model proves that this reaches every stub when the presence
-row is written first, and shows that a stub written before its presence row is missed. The
+presence rows name. The protocol model, over any number of other cells, proves that this
+reaches every stub when the presence row for that cell is written first, and shows that a stub
+written before its presence row is missed. The
 runner runs two cells and shows both: the walk erases the stub, and the wrong order leaves the
 person in the other cell.
 
@@ -1080,7 +1101,7 @@ person in the other cell.
 | Routing a request to the right cell, and a person to the home cell at sign-in (a regional address, or a global locator of salted hashes, which is itself a transfer) | application |
 | Fan-out reads across cells and merging their results | application |
 | Trust between cells for a sign-in made at home | application |
-| Carrying a suspension and an erasure to every stub along the presence rows (a suspension set at home is not seen abroad until then: it fails open there) | application |
+| Carrying a suspension and an erasure to every stub along the presence rows (until then a suspension is seen abroad when the stub's good standing lapses, policy 12) | application |
 | Showing a reviewer's name by asking the home cell (the mosque's cell keeps no copy of a name) | application |
 | The sign-in provider's own tables in each cell | application |
 | Erasing files in storage, projections, caches and backups (the ledger replay covers restored backups of this database) | operator |
@@ -1090,5 +1111,46 @@ person in the other cell.
 | Notices and consent wording | lawyer |
 | Breach notification to the authority | operator, lawyer |
 | A data protection officer | operator |
-| The retention values (`privacy_retention` holds them; no value is chosen here) | lawyer |
+| The retention values, by default and for each jurisdiction (`privacy_retention` holds them; no value is chosen here) | lawyer |
+| Moving a place between regions with its rows, splitting or merging cells, a person changing home (18.7) | not built |
 | Children's data (the Act defines a child as under 18) | lawyer |
+
+### 18.7 Adding regions and moving places
+
+Regions and the country map are rows, so these setups need **no change to an existing table**.
+The runner tests each one.
+
+| Setup | How | Tested by |
+|---|---|---|
+| A new region | a row of `platform_region`, rows of `platform_region_country`, a new cell provisioned with it | `examples/later_features.sql` (part 7) |
+| A place given to another region | the closing of its current row (`UPDATE ... SET until`, the one UPDATE the allow-list accepts, only on a table with history) and a new row | the same file |
+| One country split across cells | a row for the subdivision | the same file, and the mosque residency test |
+| Retention that differs by law | a `privacy_retention` row for the jurisdiction | a migration case |
+| Any number of cells | the residency tests loop over every row of `platform_region`; a type rule finds no region code in any trigger or CHECK | the runner |
+| A copy of a cell into a new file | every row re-inserted through the target's own checks | the copy test: 0 rows refused, every table equal |
+
+**A remap takes two versions** when both regions already have cells. Version 1 closes the place's
+row: every cell then refuses new mosques there. Version 2 opens the new row. Between them the
+operator runs the fleet check (`ledger::fleet_at_least_exec`, verified: every cell has applied
+version 1). Without it, a cell still on the old version and a cell on the new one would both
+accept the place. For a region that the same file creates, one version is enough, if its first
+cell is provisioned only after the fleet check passes.
+
+**A cell keeps its mosques.** A cell refuses any change to the map, an INSERT or a closing,
+after which a mosque it holds would no longer resolve to its region. A change that leaves them
+where they are is accepted, such as closing a subdivision's row when the country's row names the
+same region. The core proves that checking the mosques of the changed country keeps every
+mosque (`theorem_change_keeps_other_countries`); the runner compares the triggers with
+`held_of_country_exec` on SQLite.
+
+**A split reaches only mosques with a saved subdivision.** The column is optional and checked
+for shape only, so a code that does not exist is accepted. A mosque with no subdivision follows
+its country's row. Filling it in later is accepted while this cell still serves the place.
+Once that subdivision belongs to another region the change is refused, and the mosque can only
+move by the copy, which is not built. So a split must come after the subdivision of the
+country's mosques is filled in. The column stays nullable: not every country has subdivisions
+that matter, and old rows may lack them.
+
+**Not built.** The copy is tested, but the procedures that use it are not: moving a place's
+rows to another cell, splitting or merging cells, a person changing home, and routing at
+sign-in.

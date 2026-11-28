@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Splits a migration file into statements.
 //!
 //! A statement ends at a `;` outside strings and parentheses. A `CREATE TRIGGER` statement

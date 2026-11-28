@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Coupling rules for BETWEEN and IN, with the proof that each rule is sound.
 //!
 //! `x BETWEEN lo AND hi` is two conditions, `x >= lo` and `x <= hi`. They are not independent:

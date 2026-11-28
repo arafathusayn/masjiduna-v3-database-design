@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Model of a partial unique index.
 //!
 //! Schema objects with this shape:

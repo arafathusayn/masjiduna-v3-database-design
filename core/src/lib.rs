@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Verified rules of the Masjiduna database design.
 //!
 //! Every function in this crate is checked by Verus with `--no-cheating`.
@@ -17,6 +18,7 @@ pub mod lifecycle;
 pub mod lifecycles;
 pub mod partial_unique;
 pub mod presence;
+pub mod region;
 pub mod residency;
 pub mod revision;
 pub mod schedule;

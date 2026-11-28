@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 //! The erasure of one actor in one cell, derived from the data dictionary, in the order that
 //! `masjiduna_core::erasure` proves: revoke, delete, mark, release. Every step can be run again;
 //! a stop after any step is finished by running `erase_actor` again from the start.

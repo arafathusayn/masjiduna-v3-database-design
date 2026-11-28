@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 //! The only place that opens a SQLite connection. The migrate binary, the migration flow and
 //! the `rcdc` runner all open through here, so every connection gets the same settings.
 //!

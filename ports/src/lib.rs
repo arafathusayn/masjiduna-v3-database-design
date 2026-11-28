@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 //! The ports of the Masjiduna design.
 //!
 //! A port is a trait for one thing the verified core needs from outside: the schema catalogue,

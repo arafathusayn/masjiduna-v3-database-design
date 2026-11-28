@@ -1,8 +1,10 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
 -- Example only. It is not part of the launch schema and it is not in migrations/.
 --
--- These are six features that nobody has asked for yet. Each one is added with operations
+-- These are seven changes that nobody has asked for yet. Each one is added with operations
 -- that the additive-only policy allows. The test applies this file to a database that already
--- holds rows, and checks that no existing row or constraint changes.
+-- holds rows, and checks that no constraint changes and every old row is still accepted. Part 7
+-- closes one current row of the country map, the one kind of UPDATE a migration may make.
 
 -- 1. A new facility kind: one INSERT, no schema change.
 INSERT INTO directory_facility_kind (code, label) VALUES ('parking', 'Parking');
@@ -91,35 +93,15 @@ CREATE TABLE directory_mosque_capacity (
   CONSTRAINT directory_mosque_capacity_updated_ms CHECK (updated_at > 0)
 ) STRICT;
 
--- The example's own rows of the data dictionary: a migration that adds a table or a column
--- adds its rows in the same file, or the runner refuses it.
-
--- The example's own rows of the data dictionary: a migration that adds a table or a column
--- adds its rows in the same file, or the runner refuses it.
-
--- The example's own rows of the data dictionary: a migration that adds a table or a column
--- adds its rows in the same file, or the runner refuses it.
-
--- The example's own rows of the data dictionary: a migration that adds a table or a column
--- adds its rows in the same file, or the runner refuses it.
-
--- The example's own rows of the data dictionary: a migration that adds a table or a column
--- adds its rows in the same file, or the runner refuses it.
-
--- The example's own rows of the data dictionary: a migration that adds a table or a column
--- adds its rows in the same file, or the runner refuses it.
-
--- The example's own rows of the data dictionary: a migration that adds a table or a column
--- adds its rows in the same file, or the runner refuses it.
-
--- The example's own rows of the data dictionary: a migration that adds a table or a column
--- adds its rows in the same file, or the runner refuses it.
-
--- The example's own rows of the data dictionary: a migration that adds a table or a column
--- adds its rows in the same file, or the runner refuses it.
-
--- The example's own rows of the data dictionary: a migration that adds a table or a column
--- adds its rows in the same file, or the runner refuses it.
+-- 7. A fourth region, a country given to it, and a country split by a subdivision. Regions and
+--    the country map are rows, so no table changes: a region row, the closing of the place's
+--    current row, and its new row. The codes are examples; the real split is the owner's. A cell
+--    refuses a change to the map that would leave a mosque it holds outside its region
+--    (platform_region_country_keeps_held_insert and _until); moving mosques is not built.
+INSERT INTO platform_region (code, label) VALUES ('me', 'Middle East');
+UPDATE platform_region_country SET until = 1800000000000 WHERE country_code = 'AE' AND subdivision = '' AND until IS NULL;
+INSERT INTO platform_region_country (country_code, region, since) VALUES ('AE', 'me', 1800000000000);
+INSERT INTO platform_region_country (country_code, subdivision, region, since) VALUES ('OM', 'MU', 'me', 1800000000000);
 
 -- The example's own rows of the data dictionary: a migration that adds a table or a column
 -- adds its rows in the same file, or the runner refuses it.

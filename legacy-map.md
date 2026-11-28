@@ -12,7 +12,7 @@ General notes that apply to every table:
 - Old booleans become INTEGER 0 or 1.
 - New prayer times are INTEGER minutes 0..1439 plus a day offset of 0 or 1.
 - Every new id is a UUIDv7 in a 16-byte BLOB. `platform_legacy_id_map` (source_table, source_id, target_table, target_id) pairs each old id with its new id. A user's old id is personal data: its map row is deleted when the user is erased, and the old id is how the erasure finds rows of `platform_etl_quarantine`.
-- Each mosque is loaded into the cell of its country's region, and each user into the cell of their home region (`database-design.md`, section 18). Which region an old user belongs to is an open decision.
+- Each mosque is loaded into the cell of its country's region (an old mosque outside Bangladesh goes to the cell of its country, not to `bd`; the import sets `subdivision` where the old data gives the district or division), and each user into the cell of their home region (`database-design.md`, section 18). Which region an old user belongs to is an open decision.
 - `platform_etl_quarantine` can hold a row that cannot be converted.
 - The new schema has no CASCADE.
 

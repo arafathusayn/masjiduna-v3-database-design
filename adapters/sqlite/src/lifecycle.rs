@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Reads the lifecycles from `platform_lifecycle`, `platform_lifecycle_state` and
 //! `platform_lifecycle_transition`, and builds the core's `Machine` for each.
 //!

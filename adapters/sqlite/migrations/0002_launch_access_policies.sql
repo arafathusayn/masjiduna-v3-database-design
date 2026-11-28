@@ -1,3 +1,4 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
 -- Masjiduna database design: migration 0002, the launch access policies
 -- INSERT statements only. Each policy is traced to the clause of the rewrite spec that grants
 -- or forbids the action. They all need the owner's confirmation (database-design.md, section 13).
@@ -105,3 +106,23 @@ INSERT INTO access_policy (id, code, version, effect, all_actions, description, 
   (X'0000000000007000800000000001000b', 'erased.deny', 1, 'deny', 1, 'An erased actor cannot perform any action.', 1764288000000, X'00000000000070008000000000000002');
 INSERT INTO access_policy_condition (policy_id, position, left_attribute, operator, right_value) VALUES
   (X'0000000000007000800000000001000b', 0, 'actor_erased', 'eq', 1);
+
+-- 12. Not from the product spec: it needs the owner's confirmation (database-design.md, section
+--     13). A stub starts blocked until its home cell confirms the person. When the home cell is
+--     asked to let the person act here (it writes its presence row first), this cell writes an
+--     assigned good_standing attribute with a valid_until that the application picks; the row
+--     lapses unless it is renewed. Deny an action that needs an account to an actor whose home
+--     region is not this cell's region and who has no good standing in force. home_region is
+--     known and empty for an actor with no current residency row, and unknown with no actor
+--     row; both make the deny apply. A home actor is not touched (home_region equals
+--     cell_region), nor is the public read (account_required is 0). A suspension set at home is
+--     seen here at the latest when the standing lapses, and at once when the application carries
+--     it along the presence rows.
+INSERT INTO access_policy (id, code, version, effect, all_actions, description, created_at, created_by) VALUES
+  (X'0000000000007000800000000001000c', 'stub.standing', 1, 'deny', 1, 'An actor from another cell needs a current good standing from its home cell for actions that need an account.', 1764288000000, X'00000000000070008000000000000002');
+INSERT INTO access_policy_condition (policy_id, position, left_attribute, operator, right_attribute) VALUES
+  (X'0000000000007000800000000001000c', 0, 'home_region', 'ne', 'cell_region');
+INSERT INTO access_policy_condition (policy_id, position, left_attribute, operator) VALUES
+  (X'0000000000007000800000000001000c', 1, 'good_standing', 'absent');
+INSERT INTO access_policy_condition (policy_id, position, left_attribute, operator, right_value) VALUES
+  (X'0000000000007000800000000001000c', 2, 'account_required', 'eq', 1);

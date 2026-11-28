@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 //! The policy source port for SQLite: reads the access policies and the stored attributes.
 //!
 //! This is ordinary Rust. Verus does not check it. It decides nothing: the decision is
@@ -169,6 +170,16 @@ pub fn derived_steward(conn: &Connection, actor: &ActorId, facts: &mut Facts) ->
     Ok(())
 }
 
+/// cell_region: the region of this cell's one `platform_cell` row; unknown with no row.
+pub fn derived_cell(conn: &Connection, facts: &mut Facts) -> Result<(), String> {
+    let mut st = conn.prepare("SELECT region FROM platform_cell").map_err(e)?;
+    let regions: Vec<String> = st.query_map([], |r| r.get(0)).map_err(e)?.collect::<Result<_, _>>().map_err(e)?;
+    if !regions.is_empty() {
+        facts.set("cell_region", regions.into_iter().map(Value::Text).collect());
+    }
+    Ok(())
+}
+
 /// required_scope: the scopes whose mapping to the action is not retired.
 /// account_required: `access_action.account_required`; a NULL leaves it unknown.
 pub fn derived_action(conn: &Connection, action: &str, facts: &mut Facts) -> Result<(), String> {
@@ -201,6 +212,7 @@ impl PolicySource for SqlitePolicySource<'_> {
         derived_steward(self.conn, actor, facts)
     }
     fn action_attributes(&mut self, action: &str, facts: &mut Facts) -> Result<(), String> {
-        derived_action(self.conn, action, facts)
+        derived_action(self.conn, action, facts)?;
+        derived_cell(self.conn, facts)
     }
 }

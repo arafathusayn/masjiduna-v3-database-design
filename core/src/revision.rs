@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Model of the aggregate revision check (rewrite spec section 5.3).
 //!
 //! Schema objects: the `revision` column and its `*_revision_min` CHECK on every aggregate

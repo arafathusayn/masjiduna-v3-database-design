@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Model of the migration ledger, and the decision of which migration files are pending.
 //!
 //! Schema object: `platform_schema_migration` (version, name, checksum, applied_at).
@@ -250,6 +251,54 @@ pub fn fleet_check_exec(files: &Vec<Entry>, cells: &Vec<Vec<Entry>>) -> (r: bool
         return ok;
     }
     true
+}
+
+/// Every cell has applied version `v` (and so every version before it).
+pub open spec fn at_least(cells: Seq<Seq<Entry>>, v: u64) -> bool {
+    forall|c: int| 0 <= c < cells.len() ==> (#[trigger] cells[c]).len() >= v
+}
+
+/// The check an operator runs before the second step of a remap: the fleet is consistent and
+/// every cell is at version `v` or later.
+pub fn fleet_at_least_exec(files: &Vec<Entry>, cells: &Vec<Vec<Entry>>, v: u64) -> (r: bool)
+    ensures
+        r == (fleet_ok(files@, cells@.map_values(|l: Vec<Entry>| l@)) && at_least(cells@.map_values(|l: Vec<Entry>| l@), v)),
+{
+    let ghost view = cells@.map_values(|l: Vec<Entry>| l@);
+    if !fleet_check_exec(files, cells) {
+        return false;
+    }
+    let mut c: usize = 0;
+    while c < cells.len()
+        invariant
+            0 <= c <= cells.len(),
+            view == cells@.map_values(|l: Vec<Entry>| l@),
+            forall|k: int| 0 <= k < c ==> (#[trigger] view[k]).len() >= v,
+        decreases cells.len() - c,
+    {
+        assert(view[c as int] == cells[c as int]@);
+        if (cells[c].len() as u64) < v {
+            return false;
+        }
+        c += 1;
+    }
+    true
+}
+
+/// What the check means: every cell has applied exactly file `v`. A remap's second version may
+/// rely on its first only when this holds.
+pub proof fn theorem_at_least_means_applied(files: Seq<Entry>, cells: Seq<Seq<Entry>>, v: u64, c: int)
+    requires
+        fleet_ok(files, cells),
+        at_least(cells, v),
+        1 <= v,
+        0 <= c < cells.len(),
+    ensures
+        v <= files.len(),
+        cells[c][v - 1] == files[v - 1],
+        files[v - 1].version == v,
+{
+    assert(ledger_ok(files, cells[c]));
 }
 
 /// Upgrading one cell by its next file keeps the fleet consistent; no other cell changes.

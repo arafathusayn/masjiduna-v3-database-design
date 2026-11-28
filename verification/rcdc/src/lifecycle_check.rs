@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 //! The lifecycles, tested on the engine and compared across every place that states them.
 //!
 //! 1. Conformance, for every lifecycle in the database (the launch ones and any that a later

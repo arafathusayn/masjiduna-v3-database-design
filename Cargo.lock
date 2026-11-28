@@ -192,6 +192,7 @@ name = "masjiduna_verify"
 version = "0.1.0"
 dependencies = [
  "masjiduna_core",
+ "sha2",
 ]
 
 [[package]]

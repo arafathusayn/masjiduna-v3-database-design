@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Model of the attribute-based access decision.
 //!
 //! Schema objects: `access_attribute`, `access_subject_attribute`, `access_resource_attribute`,

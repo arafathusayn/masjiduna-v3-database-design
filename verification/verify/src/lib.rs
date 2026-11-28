@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 //! The SCXML generator. It writes each lifecycle of `masjiduna_core::lifecycles` as a W3C SCXML
 //! 1.0 file in this design's subset: `scxml`, `state`, `final`, `transition`. A state with no
 //! move out is a `<final>`; the core decides that with the verified `is_final_exec`.

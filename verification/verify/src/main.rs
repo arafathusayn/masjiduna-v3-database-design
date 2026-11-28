@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 //! One command that runs every check of the database design, in order, and stops at the first
 //! failure. Run it from the database-design folder (the one that holds `Cargo.toml`):
 //!
@@ -16,6 +17,8 @@
 //!    `xmllint` validates every file against the W3C SCXML 1.0 schema, offline.
 //! 7. `migrate --check adapters/sqlite/migrations`.
 //! 8. `rcdc adapters/sqlite/migrations examples/later_features.sql statecharts verification/RESULTS.md`.
+//! 9. `rcdc --diagrams adapters/sqlite/migrations README.md`: the README's diagrams equal a
+//!    fresh generation from the manifests and the built schema.
 //!
 //! There is no option that skips a step.
 #![forbid(unsafe_code)]
@@ -277,14 +280,14 @@ const MUTANTS_LIST: &[Mutant] = &[
     Mutant {
         name: "presence_stub_before_presence",
         file: "presence.rs",
-        from: "    c.presence.contains(a)\n}",
+        from: "    c.presence.contains((a, o))\n}",
         to: "    true\n}",
     },
     Mutant {
-        name: "presence_walk_skips_other_cell",
+        name: "presence_walk_skips_a_cell",
         file: "presence.rs",
-        from: "    if c.presence.contains(a) {\n        Cells { other: erase(c.other, a), ..c }",
-        to: "    if false {\n        Cells { other: erase(c.other, a), ..c }",
+        from: "    if c.presence.contains((a, o)) {\n        erase(d, a)",
+        to: "    if false {\n        erase(d, a)",
     },
     Mutant {
         name: "ids_uuid7_accepts_version_6",
@@ -303,6 +306,30 @@ const MUTANTS_LIST: &[Mutant] = &[
         file: "ledger.rs",
         from: "            None => {\n                assert(view[c as int] == cells[c as int]@);\n                return false;\n            },",
         to: "            None => {},",
+    },
+    Mutant {
+        name: "region_any_matching_row_accepts",
+        file: "region.rs",
+        from: "    row_says(rows, c, deciding_sub(rows, c, s), region)",
+        to: "    row_says(rows, c, s, region) || row_says(rows, c, 0, region)",
+    },
+    Mutant {
+        name: "region_resolver_ignores_subdivision_row",
+        file: "region.rs",
+        from: "            Some(_) => s,",
+        to: "            Some(_) => 0,",
+    },
+    Mutant {
+        name: "ledger_fleet_at_least_skips_a_cell",
+        file: "ledger.rs",
+        from: "        if (cells[c].len() as u64) < v {",
+        to: "        if false {",
+    },
+    Mutant {
+        name: "region_held_check_skips_the_country",
+        file: "region.rs",
+        from: "        if c == k {",
+        to: "        if false {",
     },
 ];
 
@@ -351,6 +378,60 @@ fn step_scan() -> Result<usize, String> {
         let text = fs::read_to_string(root).map_err(|e| format!("{root}: {e}"))?;
         if !text.contains("#![forbid(unsafe_code)]") {
             hits.push(format!("{root}: no #![forbid(unsafe_code)]"));
+        }
+    }
+    if hits.is_empty() {
+        Ok(files.len())
+    } else {
+        Err(hits.join("\n"))
+    }
+}
+
+/// The AGPL version 3 text as https://www.gnu.org/licenses/agpl-3.0.txt serves it.
+const LICENSE_SHA256: &str = "0d96a4ff68ad6d4b6f1f30f713b18d5184912ba8dd389f86aa7710db079abcb0";
+const MANIFESTS: [&str; 5] = ["core/Cargo.toml", "ports/Cargo.toml", "adapters/sqlite/Cargo.toml", "verification/rcdc/Cargo.toml", "verification/verify/Cargo.toml"];
+/// The folders of hand-written Rust and SQL. verification/w3c-scxml is W3C's and is not here.
+const SOURCE_DIRS: [&str; 6] = ["core", "ports", "adapters", "verification/rcdc", "verification/verify", "examples"];
+
+fn source_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
+    for entry in fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))? {
+        let p = entry.map_err(|e| e.to_string())?.path();
+        if p.is_dir() {
+            if p.file_name().is_some_and(|x| x != "target") {
+                source_files(&p, out)?;
+            }
+        } else if p.extension().is_some_and(|x| x == "rs" || x == "sql") {
+            out.push(p);
+        }
+    }
+    Ok(())
+}
+
+/// LICENSE is the AGPL version 3 text, every manifest says AGPL-3.0-only, and every
+/// hand-written Rust and SQL file starts with the SPDX line.
+fn step_licence() -> Result<usize, String> {
+    use sha2::{Digest, Sha256};
+    let mut hits = Vec::new();
+    let text = fs::read("LICENSE").map_err(|e| format!("LICENSE: {e}"))?;
+    let sum: String = Sha256::digest(&text).iter().map(|b| format!("{b:02x}")).collect();
+    if sum != LICENSE_SHA256 {
+        hits.push(format!("LICENSE has SHA-256 {sum}, not the AGPL version 3 text ({LICENSE_SHA256})"));
+    }
+    for m in MANIFESTS {
+        let t = fs::read_to_string(m).map_err(|e| format!("{m}: {e}"))?;
+        if !t.lines().any(|l| l.trim() == "license = \"AGPL-3.0-only\"") {
+            hits.push(format!("{m}: no license = \"AGPL-3.0-only\""));
+        }
+    }
+    let mut files = Vec::new();
+    for d in SOURCE_DIRS {
+        source_files(Path::new(d), &mut files)?;
+    }
+    for f in &files {
+        let t = fs::read_to_string(f).map_err(|e| format!("{}: {e}", f.display()))?;
+        let want = if f.extension().is_some_and(|x| x == "sql") { "-- SPDX-License-Identifier: AGPL-3.0-only" } else { "// SPDX-License-Identifier: AGPL-3.0-only" };
+        if t.lines().next() != Some(want) {
+            hits.push(format!("{}: the first line is not `{want}`", f.display()));
         }
     }
     if hits.is_empty() {
@@ -588,6 +669,10 @@ fn main() {
         Ok(n) => println!("1. every item of the {n} core files sits inside verus! {{ }}"),
         Err(e) => fail("1. inside verus!", &e),
     }
+    match step_licence() {
+        Ok(n) => println!("1. licence: LICENSE is the AGPL version 3 text, 5 manifests say AGPL-3.0-only, {n} Rust and SQL files start with the SPDX line"),
+        Err(e) => fail("1. licence", &e),
+    }
 
     match run_verus(&verus, Path::new(PROOFS)) {
         Ok((Some((n, 0)), _)) => println!("2. Verus: {n} verified, 0 errors"),
@@ -632,5 +717,8 @@ fn main() {
     for line in out.lines().filter(|l| l.starts_with("- ") || l.starts_with("| Condition") || l.starts_with("models:")) {
         println!("8. rcdc: {line}");
     }
+
+    let out = run("9. README diagrams", Command::new(bin.join("rcdc")).args(["--diagrams", MIGRATIONS, "README.md"]));
+    println!("9. README diagrams: {}", out.trim());
     println!("verify: PASS");
 }

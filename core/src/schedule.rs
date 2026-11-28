@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Model of schedule history (rewrite spec section 8.2).
 //!
 //! Schema objects:

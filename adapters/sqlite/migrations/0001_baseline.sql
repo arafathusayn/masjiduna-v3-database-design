@@ -1,3 +1,4 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
 -- Masjiduna database design: migration 0001, the baseline schema
 -- Engine: SQLite through the Rust crate rusqlite with its bundled build. Tested on SQLite 3.54.1.
 -- Read database-design.md first. It explains every rule used here.
@@ -268,6 +269,7 @@ CREATE TABLE directory_mosque (
   legacy_city         TEXT,
   postal_code         TEXT,
   country_code        TEXT    NOT NULL,
+  subdivision         TEXT,
   timezone            TEXT    NOT NULL,
   name_locale         TEXT    REFERENCES platform_locale (code) ON DELETE RESTRICT,
   lat                 REAL,
@@ -285,6 +287,8 @@ CREATE TABLE directory_mosque (
   CONSTRAINT directory_mosque_id_uuid_length  CHECK (length(id) = 16),
   CONSTRAINT directory_mosque_id_uuid_version CHECK (hex(substr(id, 7, 1)) GLOB '7?'),
   CONSTRAINT directory_mosque_id_uuid_variant CHECK (hex(substr(id, 9, 1)) GLOB '[89AB]?'),
+  CONSTRAINT directory_mosque_subdivision_length CHECK (length(subdivision) BETWEEN 1 AND 3),
+  CONSTRAINT directory_mosque_subdivision_chars  CHECK (subdivision NOT GLOB '*[^A-Z0-9]*'),
   CONSTRAINT directory_mosque_name_not_blank  CHECK (length(trim(name)) > 0),
   CONSTRAINT directory_mosque_timezone_not_blank CHECK (length(trim(timezone)) > 0),
   CONSTRAINT directory_mosque_lat_range       CHECK (lat BETWEEN -90 AND 90),
@@ -1891,15 +1895,20 @@ CREATE TABLE platform_region (
 CREATE TABLE platform_region_country (
   id            INTEGER PRIMARY KEY,
   country_code  TEXT    NOT NULL,
+  -- '' is the whole country; otherwise the part of an ISO 3166-2 code after the hyphen. A
+  -- row for a subdivision wins over the country's row for the mosques in that subdivision.
+  subdivision   TEXT    NOT NULL DEFAULT '',
   region        TEXT    NOT NULL REFERENCES platform_region (code) ON DELETE RESTRICT,
   since         INTEGER NOT NULL,
   until         INTEGER,
   CONSTRAINT platform_region_country_country_length CHECK (length(country_code) = 2),
   CONSTRAINT platform_region_country_country_upper  CHECK (country_code = upper(country_code)),
+  CONSTRAINT platform_region_country_subdivision_length CHECK (length(subdivision) <= 3),
+  CONSTRAINT platform_region_country_subdivision_chars  CHECK (subdivision NOT GLOB '*[^A-Z0-9]*'),
   CONSTRAINT platform_region_country_since_ms       CHECK (since > 0),
   CONSTRAINT platform_region_country_until_after    CHECK (until > since)
 ) STRICT;
-CREATE UNIQUE INDEX platform_region_country_current_uq ON platform_region_country (country_code) WHERE until IS NULL;
+CREATE UNIQUE INDEX platform_region_country_current_uq ON platform_region_country (country_code, subdivision) WHERE until IS NULL;
 CREATE INDEX platform_region_country_country_ix ON platform_region_country (country_code, since);
 CREATE INDEX platform_region_country_region_ix ON platform_region_country (region);
 
@@ -2086,18 +2095,22 @@ CREATE UNIQUE INDEX platform_data_dictionary_current_uq ON platform_data_diction
 CREATE INDEX platform_data_dictionary_column_ix ON platform_data_dictionary (table_name, column_name, since);
 CREATE INDEX platform_data_dictionary_class_ix ON platform_data_dictionary (legal_class);
 
--- How long each table keeps a row, in days. Rows with history; the owner sets the values.
+-- How long each table keeps a row, in days. Rows with history; the owner sets the values. A row
+-- with no jurisdiction is the default; a row for a jurisdiction wins over it where that law holds.
 CREATE TABLE privacy_retention (
-  id          INTEGER PRIMARY KEY,
-  table_name  TEXT    NOT NULL,
-  days        INTEGER NOT NULL,
+  id            INTEGER PRIMARY KEY,
+  table_name    TEXT    NOT NULL,
+  jurisdiction  TEXT    REFERENCES privacy_jurisdiction (code) ON DELETE RESTRICT,
+  days          INTEGER NOT NULL,
   since       INTEGER NOT NULL,
   until       INTEGER,
   CONSTRAINT privacy_retention_days_min    CHECK (days >= 1),
   CONSTRAINT privacy_retention_since_ms    CHECK (since > 0),
   CONSTRAINT privacy_retention_until_after CHECK (until > since)
 ) STRICT;
-CREATE UNIQUE INDEX privacy_retention_current_uq ON privacy_retention (table_name) WHERE until IS NULL;
+CREATE UNIQUE INDEX privacy_retention_default_uq ON privacy_retention (table_name) WHERE until IS NULL AND jurisdiction IS NULL;
+CREATE UNIQUE INDEX privacy_retention_law_uq ON privacy_retention (table_name, jurisdiction) WHERE until IS NULL AND jurisdiction IS NOT NULL;
+CREATE INDEX privacy_retention_jurisdiction_ix ON privacy_retention (jurisdiction);
 CREATE INDEX privacy_retention_table_ix ON privacy_retention (table_name, since);
 
 -- The register of processing (Act s. 19; GDPR Article 30 to be checked). Permanent; a change is
@@ -2693,18 +2706,53 @@ CREATE TRIGGER platform_region_no_delete BEFORE DELETE ON platform_region
 BEGIN SELECT RAISE(ABORT, 'platform_region rows are never deleted; set retired_at'); END;
 CREATE TRIGGER platform_region_country_no_delete BEFORE DELETE ON platform_region_country
 BEGIN SELECT RAISE(ABORT, 'platform_region_country rows are never deleted; set until'); END;
-CREATE TRIGGER platform_region_country_fixed BEFORE UPDATE OF id, country_code, region, since ON platform_region_country
+CREATE TRIGGER platform_region_country_fixed BEFORE UPDATE OF id, country_code, subdivision, region, since ON platform_region_country
 BEGIN SELECT RAISE(ABORT, 'only until of platform_region_country may change'); END;
+-- After any change to the map, every mosque this cell holds must still resolve to this cell's
+-- region: the most specific current row of its place, as the mosque triggers read it, on the map
+-- as it will be (the NEW row counts when it is current; the row being changed is left out by its
+-- id). Moving mosques between cells is not built, so a change that would leave one behind is
+-- refused. A change touches one country, so only the mosques of NEW.country_code are read; the
+-- others keep their rows (region.rs, theorem_change_keeps_other_countries).
+CREATE TRIGGER platform_region_country_keeps_held_insert BEFORE INSERT ON platform_region_country
+WHEN EXISTS (SELECT 1 FROM platform_cell AS c JOIN directory_mosque AS m ON m.country_code = NEW.country_code
+            WHERE c.region IS NOT COALESCE(
+               CASE WHEN NEW.until IS NULL AND NEW.subdivision = m.subdivision THEN NEW.region END,
+               (SELECT rc.region FROM platform_region_country AS rc
+                WHERE rc.id IS NOT NEW.id AND rc.country_code = m.country_code AND rc.subdivision = m.subdivision AND rc.until IS NULL),
+               CASE WHEN NEW.until IS NULL AND NEW.subdivision = '' THEN NEW.region END,
+               (SELECT rc.region FROM platform_region_country AS rc
+                WHERE rc.id IS NOT NEW.id AND rc.country_code = m.country_code AND rc.subdivision = '' AND rc.until IS NULL)))
+BEGIN SELECT RAISE(ABORT, 'platform_region_country: this cell holds mosques of the place; moving them is not built'); END;
+CREATE TRIGGER platform_region_country_keeps_held_until BEFORE UPDATE OF until ON platform_region_country
+WHEN EXISTS (SELECT 1 FROM platform_cell AS c JOIN directory_mosque AS m ON m.country_code = NEW.country_code
+            WHERE c.region IS NOT COALESCE(
+               CASE WHEN NEW.until IS NULL AND NEW.subdivision = m.subdivision THEN NEW.region END,
+               (SELECT rc.region FROM platform_region_country AS rc
+                WHERE rc.id IS NOT NEW.id AND rc.country_code = m.country_code AND rc.subdivision = m.subdivision AND rc.until IS NULL),
+               CASE WHEN NEW.until IS NULL AND NEW.subdivision = '' THEN NEW.region END,
+               (SELECT rc.region FROM platform_region_country AS rc
+                WHERE rc.id IS NOT NEW.id AND rc.country_code = m.country_code AND rc.subdivision = '' AND rc.until IS NULL)))
+BEGIN SELECT RAISE(ABORT, 'platform_region_country: this cell holds mosques of the place; moving them is not built'); END;
 CREATE TRIGGER identity_actor_residency_fixed BEFORE UPDATE OF id, actor_id, region, since ON identity_actor_residency
 BEGIN SELECT RAISE(ABORT, 'only until of identity_actor_residency may change'); END;
 
+-- The region of a mosque's place is the current row of its (country, subdivision), or else of
+-- its country as a whole (subdivision ''). The mosque is refused unless that region is this
+-- cell's: also when the place has no row, and in a database with no cell row.
 CREATE TRIGGER directory_mosque_region_insert BEFORE INSERT ON directory_mosque
-WHEN NOT EXISTS (SELECT 1 FROM platform_cell AS c JOIN platform_region_country AS rc ON rc.region = c.region
-                 WHERE rc.country_code = NEW.country_code AND rc.until IS NULL)
+WHEN NOT EXISTS (SELECT 1 FROM platform_cell AS c WHERE c.region = COALESCE(
+                   (SELECT rc.region FROM platform_region_country AS rc
+                    WHERE rc.country_code = NEW.country_code AND rc.subdivision = NEW.subdivision AND rc.until IS NULL),
+                   (SELECT rc.region FROM platform_region_country AS rc
+                    WHERE rc.country_code = NEW.country_code AND rc.subdivision = '' AND rc.until IS NULL)))
 BEGIN SELECT RAISE(ABORT, 'directory_mosque: the country does not belong to this cell'); END;
-CREATE TRIGGER directory_mosque_region_country BEFORE UPDATE OF country_code ON directory_mosque
-WHEN NOT EXISTS (SELECT 1 FROM platform_cell AS c JOIN platform_region_country AS rc ON rc.region = c.region
-                 WHERE rc.country_code = NEW.country_code AND rc.until IS NULL)
+CREATE TRIGGER directory_mosque_region_country BEFORE UPDATE OF country_code, subdivision ON directory_mosque
+WHEN NOT EXISTS (SELECT 1 FROM platform_cell AS c WHERE c.region = COALESCE(
+                   (SELECT rc.region FROM platform_region_country AS rc
+                    WHERE rc.country_code = NEW.country_code AND rc.subdivision = NEW.subdivision AND rc.until IS NULL),
+                   (SELECT rc.region FROM platform_region_country AS rc
+                    WHERE rc.country_code = NEW.country_code AND rc.subdivision = '' AND rc.until IS NULL)))
 BEGIN SELECT RAISE(ABORT, 'directory_mosque: the country does not belong to this cell'); END;
 
 CREATE TRIGGER identity_profile_home BEFORE INSERT ON identity_profile
@@ -2804,7 +2852,7 @@ CREATE TRIGGER platform_data_dictionary_no_delete BEFORE DELETE ON platform_data
 BEGIN SELECT RAISE(ABORT, 'platform_data_dictionary rows are never deleted; set until'); END;
 CREATE TRIGGER privacy_retention_no_delete BEFORE DELETE ON privacy_retention
 BEGIN SELECT RAISE(ABORT, 'privacy_retention rows are never deleted; set until'); END;
-CREATE TRIGGER privacy_retention_fixed BEFORE UPDATE OF id, table_name, days, since ON privacy_retention
+CREATE TRIGGER privacy_retention_fixed BEFORE UPDATE OF id, table_name, jurisdiction, days, since ON privacy_retention
 BEGIN SELECT RAISE(ABORT, 'only until of privacy_retention may change'); END;
 CREATE TRIGGER privacy_processing_record_no_delete BEFORE DELETE ON privacy_processing_record
 BEGIN SELECT RAISE(ABORT, 'privacy_processing_record is permanent; insert a new version'); END;
@@ -2987,6 +3035,7 @@ INSERT INTO access_attribute (code, holder, value_type, source, label) VALUES
   ('platform_role',     'subject',     'text',    'assigned', 'Platform role'),
   ('steward_of_mosque', 'subject',     'blob',    'derived',  'Steward of mosque'),
   ('suspended',         'subject',     'integer', 'assigned', 'Suspended'),
+  ('good_standing',     'subject',     'integer', 'assigned', 'Confirmed by the home cell'),
   ('verified',          'subject',     'integer', 'supplied', 'Verified account'),
   ('mosque_id',         'resource',    'blob',    'derived',  'Mosque'),
   ('owner_actor_id',    'resource',    'blob',    'derived',  'Owner'),
@@ -2996,7 +3045,7 @@ INSERT INTO access_attribute (code, holder, value_type, source, label) VALUES
   ('actor_erased',      'subject',     'integer', 'derived',  'Erased actor'),
   ('home_region',       'subject',     'text',    'derived',  'Home region'),
   ('region',            'resource',    'text',    'supplied', 'Region of the resource'),
-  ('cell_region',       'environment', 'text',    'supplied', 'Region of the cell that decides'),
+  ('cell_region',       'environment', 'text',    'derived',  'Region of the cell that decides'),
   ('account_required',  'action',      'integer', 'derived',  'Account required'),
   ('channel',           'environment', 'text',    'supplied', 'Channel'),
   ('now_ms',            'environment', 'integer', 'supplied', 'Time'),
@@ -3131,8 +3180,263 @@ INSERT INTO platform_lifecycle_transition (lifecycle, from_state, event, to_stat
 
 -- Regions and cells. Which regions exist and which country maps where is the owner's
 -- decision; the user named Bangladesh and the European Union. Only Bangladesh is mapped.
-INSERT INTO platform_region (code, label) VALUES ('bd', 'Bangladesh'), ('eu', 'European Union');
-INSERT INTO platform_region_country (country_code, region, since) VALUES ('BD', 'bd', 1764288000000);
+INSERT INTO platform_region (code, label) VALUES ('bd', 'Bangladesh'), ('eu', 'European Union'), ('world', 'Rest of the world');
+-- Every ISO 3166-1 alpha-2 code, 249 of them (the iso-codes data of the Debian project, read
+-- 2026-11-28, checked against the Wikipedia list of officially assigned codes on the same day).
+-- BD to bd; the 27 EU member states and Iceland, Liechtenstein and Norway (the EEA) to eu; every
+-- other code to world. A code is valid only as a key of this table, so there is no default
+-- region. The United Kingdom, Switzerland, the territories of EU states that have their own code,
+-- and user-assigned codes such as XK are open decisions (database-design.md, section 13).
+INSERT INTO platform_region_country (country_code, region, since) VALUES
+  ('AD', 'world', 1764288000000),
+  ('AE', 'world', 1764288000000),
+  ('AF', 'world', 1764288000000),
+  ('AG', 'world', 1764288000000),
+  ('AI', 'world', 1764288000000),
+  ('AL', 'world', 1764288000000),
+  ('AM', 'world', 1764288000000),
+  ('AO', 'world', 1764288000000),
+  ('AQ', 'world', 1764288000000),
+  ('AR', 'world', 1764288000000),
+  ('AS', 'world', 1764288000000),
+  ('AT', 'eu', 1764288000000),
+  ('AU', 'world', 1764288000000),
+  ('AW', 'world', 1764288000000),
+  ('AX', 'world', 1764288000000),
+  ('AZ', 'world', 1764288000000),
+  ('BA', 'world', 1764288000000),
+  ('BB', 'world', 1764288000000),
+  ('BD', 'bd', 1764288000000),
+  ('BE', 'eu', 1764288000000),
+  ('BF', 'world', 1764288000000),
+  ('BG', 'eu', 1764288000000),
+  ('BH', 'world', 1764288000000),
+  ('BI', 'world', 1764288000000),
+  ('BJ', 'world', 1764288000000),
+  ('BL', 'world', 1764288000000),
+  ('BM', 'world', 1764288000000),
+  ('BN', 'world', 1764288000000),
+  ('BO', 'world', 1764288000000),
+  ('BQ', 'world', 1764288000000),
+  ('BR', 'world', 1764288000000),
+  ('BS', 'world', 1764288000000),
+  ('BT', 'world', 1764288000000),
+  ('BV', 'world', 1764288000000),
+  ('BW', 'world', 1764288000000),
+  ('BY', 'world', 1764288000000),
+  ('BZ', 'world', 1764288000000),
+  ('CA', 'world', 1764288000000),
+  ('CC', 'world', 1764288000000),
+  ('CD', 'world', 1764288000000),
+  ('CF', 'world', 1764288000000),
+  ('CG', 'world', 1764288000000),
+  ('CH', 'world', 1764288000000),
+  ('CI', 'world', 1764288000000),
+  ('CK', 'world', 1764288000000),
+  ('CL', 'world', 1764288000000),
+  ('CM', 'world', 1764288000000),
+  ('CN', 'world', 1764288000000),
+  ('CO', 'world', 1764288000000),
+  ('CR', 'world', 1764288000000),
+  ('CU', 'world', 1764288000000),
+  ('CV', 'world', 1764288000000),
+  ('CW', 'world', 1764288000000),
+  ('CX', 'world', 1764288000000),
+  ('CY', 'eu', 1764288000000),
+  ('CZ', 'eu', 1764288000000),
+  ('DE', 'eu', 1764288000000),
+  ('DJ', 'world', 1764288000000),
+  ('DK', 'eu', 1764288000000),
+  ('DM', 'world', 1764288000000),
+  ('DO', 'world', 1764288000000),
+  ('DZ', 'world', 1764288000000),
+  ('EC', 'world', 1764288000000),
+  ('EE', 'eu', 1764288000000),
+  ('EG', 'world', 1764288000000),
+  ('EH', 'world', 1764288000000),
+  ('ER', 'world', 1764288000000),
+  ('ES', 'eu', 1764288000000),
+  ('ET', 'world', 1764288000000),
+  ('FI', 'eu', 1764288000000),
+  ('FJ', 'world', 1764288000000),
+  ('FK', 'world', 1764288000000),
+  ('FM', 'world', 1764288000000),
+  ('FO', 'world', 1764288000000),
+  ('FR', 'eu', 1764288000000),
+  ('GA', 'world', 1764288000000),
+  ('GB', 'world', 1764288000000),
+  ('GD', 'world', 1764288000000),
+  ('GE', 'world', 1764288000000),
+  ('GF', 'world', 1764288000000),
+  ('GG', 'world', 1764288000000),
+  ('GH', 'world', 1764288000000),
+  ('GI', 'world', 1764288000000),
+  ('GL', 'world', 1764288000000),
+  ('GM', 'world', 1764288000000),
+  ('GN', 'world', 1764288000000),
+  ('GP', 'world', 1764288000000),
+  ('GQ', 'world', 1764288000000),
+  ('GR', 'eu', 1764288000000),
+  ('GS', 'world', 1764288000000),
+  ('GT', 'world', 1764288000000),
+  ('GU', 'world', 1764288000000),
+  ('GW', 'world', 1764288000000),
+  ('GY', 'world', 1764288000000),
+  ('HK', 'world', 1764288000000),
+  ('HM', 'world', 1764288000000),
+  ('HN', 'world', 1764288000000),
+  ('HR', 'eu', 1764288000000),
+  ('HT', 'world', 1764288000000),
+  ('HU', 'eu', 1764288000000),
+  ('ID', 'world', 1764288000000),
+  ('IE', 'eu', 1764288000000),
+  ('IL', 'world', 1764288000000),
+  ('IM', 'world', 1764288000000),
+  ('IN', 'world', 1764288000000),
+  ('IO', 'world', 1764288000000),
+  ('IQ', 'world', 1764288000000),
+  ('IR', 'world', 1764288000000),
+  ('IS', 'eu', 1764288000000),
+  ('IT', 'eu', 1764288000000),
+  ('JE', 'world', 1764288000000),
+  ('JM', 'world', 1764288000000),
+  ('JO', 'world', 1764288000000),
+  ('JP', 'world', 1764288000000),
+  ('KE', 'world', 1764288000000),
+  ('KG', 'world', 1764288000000),
+  ('KH', 'world', 1764288000000),
+  ('KI', 'world', 1764288000000),
+  ('KM', 'world', 1764288000000),
+  ('KN', 'world', 1764288000000),
+  ('KP', 'world', 1764288000000),
+  ('KR', 'world', 1764288000000),
+  ('KW', 'world', 1764288000000),
+  ('KY', 'world', 1764288000000),
+  ('KZ', 'world', 1764288000000),
+  ('LA', 'world', 1764288000000),
+  ('LB', 'world', 1764288000000),
+  ('LC', 'world', 1764288000000),
+  ('LI', 'eu', 1764288000000),
+  ('LK', 'world', 1764288000000),
+  ('LR', 'world', 1764288000000),
+  ('LS', 'world', 1764288000000),
+  ('LT', 'eu', 1764288000000),
+  ('LU', 'eu', 1764288000000),
+  ('LV', 'eu', 1764288000000),
+  ('LY', 'world', 1764288000000),
+  ('MA', 'world', 1764288000000),
+  ('MC', 'world', 1764288000000),
+  ('MD', 'world', 1764288000000),
+  ('ME', 'world', 1764288000000),
+  ('MF', 'world', 1764288000000),
+  ('MG', 'world', 1764288000000),
+  ('MH', 'world', 1764288000000),
+  ('MK', 'world', 1764288000000),
+  ('ML', 'world', 1764288000000),
+  ('MM', 'world', 1764288000000),
+  ('MN', 'world', 1764288000000),
+  ('MO', 'world', 1764288000000),
+  ('MP', 'world', 1764288000000),
+  ('MQ', 'world', 1764288000000),
+  ('MR', 'world', 1764288000000),
+  ('MS', 'world', 1764288000000),
+  ('MT', 'eu', 1764288000000),
+  ('MU', 'world', 1764288000000),
+  ('MV', 'world', 1764288000000),
+  ('MW', 'world', 1764288000000),
+  ('MX', 'world', 1764288000000),
+  ('MY', 'world', 1764288000000),
+  ('MZ', 'world', 1764288000000),
+  ('NA', 'world', 1764288000000),
+  ('NC', 'world', 1764288000000),
+  ('NE', 'world', 1764288000000),
+  ('NF', 'world', 1764288000000),
+  ('NG', 'world', 1764288000000),
+  ('NI', 'world', 1764288000000),
+  ('NL', 'eu', 1764288000000),
+  ('NO', 'eu', 1764288000000),
+  ('NP', 'world', 1764288000000),
+  ('NR', 'world', 1764288000000),
+  ('NU', 'world', 1764288000000),
+  ('NZ', 'world', 1764288000000),
+  ('OM', 'world', 1764288000000),
+  ('PA', 'world', 1764288000000),
+  ('PE', 'world', 1764288000000),
+  ('PF', 'world', 1764288000000),
+  ('PG', 'world', 1764288000000),
+  ('PH', 'world', 1764288000000),
+  ('PK', 'world', 1764288000000),
+  ('PL', 'eu', 1764288000000),
+  ('PM', 'world', 1764288000000),
+  ('PN', 'world', 1764288000000),
+  ('PR', 'world', 1764288000000),
+  ('PS', 'world', 1764288000000),
+  ('PT', 'eu', 1764288000000),
+  ('PW', 'world', 1764288000000),
+  ('PY', 'world', 1764288000000),
+  ('QA', 'world', 1764288000000),
+  ('RE', 'world', 1764288000000),
+  ('RO', 'eu', 1764288000000),
+  ('RS', 'world', 1764288000000),
+  ('RU', 'world', 1764288000000),
+  ('RW', 'world', 1764288000000),
+  ('SA', 'world', 1764288000000),
+  ('SB', 'world', 1764288000000),
+  ('SC', 'world', 1764288000000),
+  ('SD', 'world', 1764288000000),
+  ('SE', 'eu', 1764288000000),
+  ('SG', 'world', 1764288000000),
+  ('SH', 'world', 1764288000000),
+  ('SI', 'eu', 1764288000000),
+  ('SJ', 'world', 1764288000000),
+  ('SK', 'eu', 1764288000000),
+  ('SL', 'world', 1764288000000),
+  ('SM', 'world', 1764288000000),
+  ('SN', 'world', 1764288000000),
+  ('SO', 'world', 1764288000000),
+  ('SR', 'world', 1764288000000),
+  ('SS', 'world', 1764288000000),
+  ('ST', 'world', 1764288000000),
+  ('SV', 'world', 1764288000000),
+  ('SX', 'world', 1764288000000),
+  ('SY', 'world', 1764288000000),
+  ('SZ', 'world', 1764288000000),
+  ('TC', 'world', 1764288000000),
+  ('TD', 'world', 1764288000000),
+  ('TF', 'world', 1764288000000),
+  ('TG', 'world', 1764288000000),
+  ('TH', 'world', 1764288000000),
+  ('TJ', 'world', 1764288000000),
+  ('TK', 'world', 1764288000000),
+  ('TL', 'world', 1764288000000),
+  ('TM', 'world', 1764288000000),
+  ('TN', 'world', 1764288000000),
+  ('TO', 'world', 1764288000000),
+  ('TR', 'world', 1764288000000),
+  ('TT', 'world', 1764288000000),
+  ('TV', 'world', 1764288000000),
+  ('TW', 'world', 1764288000000),
+  ('TZ', 'world', 1764288000000),
+  ('UA', 'world', 1764288000000),
+  ('UG', 'world', 1764288000000),
+  ('UM', 'world', 1764288000000),
+  ('US', 'world', 1764288000000),
+  ('UY', 'world', 1764288000000),
+  ('UZ', 'world', 1764288000000),
+  ('VA', 'world', 1764288000000),
+  ('VC', 'world', 1764288000000),
+  ('VE', 'world', 1764288000000),
+  ('VG', 'world', 1764288000000),
+  ('VI', 'world', 1764288000000),
+  ('VN', 'world', 1764288000000),
+  ('VU', 'world', 1764288000000),
+  ('WF', 'world', 1764288000000),
+  ('WS', 'world', 1764288000000),
+  ('YE', 'world', 1764288000000),
+  ('YT', 'world', 1764288000000),
+  ('ZA', 'world', 1764288000000),
+  ('ZM', 'world', 1764288000000),
+  ('ZW', 'world', 1764288000000);
 
 -- The two seeded actors, the same in every cell. Neither has a residency row.
 INSERT INTO identity_actor (id, kind, erased_at) VALUES
@@ -3406,6 +3710,7 @@ INSERT INTO platform_data_dictionary (table_name, column_name, category, subject
   ('directory_mosque', 'legacy_city', 'none', 'none', 'public', 1, NULL, NULL, 1764288000000),
   ('directory_mosque', 'postal_code', 'none', 'none', 'public', 1, NULL, NULL, 1764288000000),
   ('directory_mosque', 'country_code', 'none', 'none', 'public', 1, NULL, NULL, 1764288000000),
+  ('directory_mosque', 'subdivision', 'none', 'none', 'public', 1, NULL, NULL, 1764288000000),
   ('directory_mosque', 'timezone', 'none', 'none', 'public', 1, NULL, NULL, 1764288000000),
   ('directory_mosque', 'name_locale', 'none', 'none', 'public', 1, NULL, NULL, 1764288000000),
   ('directory_mosque', 'lat', 'none', 'none', 'public', 1, NULL, NULL, 1764288000000),
@@ -3937,6 +4242,7 @@ INSERT INTO platform_data_dictionary (table_name, column_name, category, subject
   ('platform_region', 'retired_at', 'none', 'none', 'internal', 0, NULL, NULL, 1764288000000),
   ('platform_region_country', 'id', 'none', 'none', 'internal', 0, NULL, NULL, 1764288000000),
   ('platform_region_country', 'country_code', 'none', 'none', 'internal', 0, NULL, NULL, 1764288000000),
+  ('platform_region_country', 'subdivision', 'none', 'none', 'internal', 0, NULL, NULL, 1764288000000),
   ('platform_region_country', 'region', 'none', 'none', 'internal', 0, NULL, NULL, 1764288000000),
   ('platform_region_country', 'since', 'none', 'none', 'internal', 0, NULL, NULL, 1764288000000),
   ('platform_region_country', 'until', 'none', 'none', 'internal', 0, NULL, NULL, 1764288000000),
@@ -3998,6 +4304,7 @@ INSERT INTO platform_data_dictionary (table_name, column_name, category, subject
   ('platform_data_dictionary', 'until', 'none', 'none', 'internal', 0, NULL, NULL, 1764288000000),
   ('privacy_retention', 'id', 'none', 'none', 'internal', 0, NULL, NULL, 1764288000000),
   ('privacy_retention', 'table_name', 'none', 'none', 'internal', 0, NULL, NULL, 1764288000000),
+  ('privacy_retention', 'jurisdiction', 'none', 'none', 'internal', 0, NULL, NULL, 1764288000000),
   ('privacy_retention', 'days', 'none', 'none', 'internal', 0, NULL, NULL, 1764288000000),
   ('privacy_retention', 'since', 'none', 'none', 'internal', 0, NULL, NULL, 1764288000000),
   ('privacy_retention', 'until', 'none', 'none', 'internal', 0, NULL, NULL, 1764288000000),

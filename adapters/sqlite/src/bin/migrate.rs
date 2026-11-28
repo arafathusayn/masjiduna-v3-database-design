@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 //! migrate <database-file> <migrations-dir> --region <code>   applies the pending migrations,
 //!                                                           then provisions the cell once
 //! migrate --check <migrations-dir>                          runs every migration on a fresh

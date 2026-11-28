@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Reads one statechart file in the subset of W3C SCXML 1.0 that this design uses, and refuses
 //! anything outside it. This reader shares no code with the generator of the files.
 //!

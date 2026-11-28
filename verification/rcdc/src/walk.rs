@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 //! A row in a state other than the initial one cannot be inserted directly: the lifecycle's
 //! start trigger refuses it. `insert_row` inserts it the way an application must: in the initial
 //! state, then along a shortest path of moves of the lifecycle to the wanted state.
@@ -56,6 +57,11 @@ pub fn lifecycle_of(conn: &Connection, table: &str) -> Result<Option<LoadedLifec
 /// one, the row is inserted in the initial state and moved there.
 pub fn insert_row(conn: &Connection, table: &str, row: &Row) -> Result<(), Fail> {
     let lc = lifecycle_of(conn, table).map_err(Fail::Harness)?;
+    insert_with(conn, lc.as_ref(), table, row)
+}
+
+/// `insert_row` with the table's lifecycle already loaded.
+pub fn insert_with(conn: &Connection, lc: Option<&LoadedLifecycle>, table: &str, row: &Row) -> Result<(), Fail> {
     let Some(lc) = lc else {
         return conn.execute_batch(&insert_sql(table, row)).map_err(Fail::Engine);
     };

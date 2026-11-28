@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Model of the additive-only migration rule, and the migration gate.
 //!
 //! A schema is a list of tables. A table is a name, an ordered list of columns and a list of

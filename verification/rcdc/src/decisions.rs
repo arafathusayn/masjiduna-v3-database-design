@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Runs every decision of the schema against the engine and asks the verified judge.
 //!
 //! For each test row the engine is asked three separate things:

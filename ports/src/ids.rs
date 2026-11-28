@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Identifiers that cross a port have their own types, so one cannot be passed for another.
 //!
 //! Every row identity of ours is a UUID version 7 (RFC 9562), stored as 16 bytes. The

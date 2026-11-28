@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Reads the facts that the verified dictionary check (`masjiduna_core::residency`) decides on:
 //! the current rows of `platform_data_table` and `platform_data_dictionary`, and from the
 //! catalogue each column's NOT NULL, its foreign keys, and the BEFORE triggers of its table.

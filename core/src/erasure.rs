@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Model of the erasure of one actor in one cell, and of a restore followed by a replay of the
 //! erasure ledger.
 //!

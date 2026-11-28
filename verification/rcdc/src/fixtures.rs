@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Test data: one valid row for each table, and the values to try for each decision.
 //!
 //! Values are SQL literals. `{c*N}` stands for a quoted string of N copies of the character c.
@@ -133,7 +134,7 @@ pub fn template(table: &str) -> Option<&'static str> {
         "platform_lifecycle_state_label" => "id=1; state_id=1; locale='bn'; label='Probe'",
         "platform_lifecycle_transition" => "id=9001; lifecycle='zz_probe'; from_state='a'; event='go'; to_state='b'",
         // Regions, residency and the privacy context.
-        "platform_region_country" => "id=9001; country_code='ZZ'; region='bd'; since=1000",
+        "platform_region_country" => "id=9001; country_code='ZZ'; subdivision='A'; region='world'; since=1000; until=4000",
         "platform_cell" => "id=1; region='bd'; provisioned_at=1000",
         "identity_actor_residency" => "id=9001; actor_id={UUID}; region='bd'; since=1000",
         "identity_actor_presence" => "id=1; actor_id={ACTOR}; region='eu'; first_at=1000; mechanism='contract'",
@@ -214,7 +215,17 @@ pub fn setup_for(decision: &str, table: &str) -> &'static [&'static str] {
             "DELETE FROM identity_actor_residency WHERE id = 9002",
             "INSERT INTO privacy_request (id, kind, jurisdiction, subject_table, subject_row_id, received_at, updated_at) VALUES ({UUID3}, 'access', 'bd', 'directory_mosque_staff', {UUID2}, 1000, 1000)",
         ],
-        "directory_mosque_region_country" => &["INSERT INTO platform_region_country (country_code, region, since) VALUES ('NP', 'bd', 1000)"],
+        "platform_region_country_keeps_held_insert" | "platform_region_country_keeps_held_until" => &[
+            // This cell holds a mosque in ZZ-A, mapped by ZZ as a whole to this cell's region.
+            "INSERT INTO platform_region_country (country_code, region, since) VALUES ('ZZ', 'bd', 1000)",
+            "INSERT INTO directory_mosque (id, name, country_code, subdivision, timezone, content_updated_at, created_at, updated_at) VALUES (X'00000000000070008000000b00000051', 'M', 'ZZ', 'A', 'UTC', 1000, 1000, 1000)",
+        ],
+        "directory_mosque_region_country" | "directory_mosque_region_insert" => &[
+            "INSERT INTO platform_region_country (country_code, region, since) VALUES ('ZY', 'bd', 1000)",
+            // a subdivision of BD given to another region, and a subdivision given here of a
+            // country that has no row of its own
+            "INSERT INTO platform_region_country (country_code, subdivision, region, since) VALUES ('BD', 'Y2', 'eu', 1000), ('ZZ', 'Z3', 'bd', 1000)",
+        ],
         "schedule_slot_revision_belongs_insert" | "schedule_slot_revision_belongs" => &[
             "INSERT INTO schedule_revision (id, slot_id, recorded_at) VALUES ({REV1}, {id}, 1000)",
             "INSERT INTO schedule_revision (id, slot_id, recorded_at) VALUES ({REV2}, {UUID2}, 1000)",
@@ -318,8 +329,14 @@ pub fn explicit(name: &str) -> Option<Spec> {
         n if n.ends_with("_uuid_version") => Product("$=[{UUID}|X'00000000000060008000000c00000001']"),
         n if n.ends_with("_uuid_variant") => Product("$=[{UUID}|X'00000000000070004000000c00000001']"),
         // Region rules. ZZ is mapped to no region; NP is mapped to this cell's region by the setup.
-        "directory_mosque_region_insert" => Rows("country_code='BD' ;; country_code='ZZ' ;; country_code=NULL"),
-        "directory_mosque_region_country" => Rows("country_code='BD' ;; country_code='NP' ;; country_code='ZZ' ;; country_code=NULL"),
+        "directory_mosque_region_insert" => Rows("country_code='BD', subdivision=NULL ;; country_code='ZY', subdivision=NULL ;; country_code='ZZ', subdivision=NULL ;; country_code='BD', subdivision='X1' ;; country_code='BD', subdivision='Y2' ;; country_code='ZZ', subdivision='Z3' ;; country_code=NULL, subdivision=NULL"),
+        "directory_mosque_region_country" => Rows("country_code='BD', subdivision=NULL ;; country_code='ZY', subdivision=NULL ;; country_code='ZZ', subdivision=NULL ;; country_code='BD', subdivision='X1' ;; country_code='BD', subdivision='Y2' ;; country_code='ZZ', subdivision='Z3' ;; country_code=NULL, subdivision=NULL"),
+        "platform_region_country_keeps_held_insert" => Rows("subdivision='A', region='world', until=NULL ;; subdivision='A', region='bd', until=NULL ;; subdivision='B', region='world', until=NULL"),
+        "platform_region_country_keeps_held_until" => Rows("until=NULL ;; until=5000"),
+        "directory_mosque_subdivision_length" => Product("$=['A'|'ABCD'|''|NULL]"),
+        "directory_mosque_subdivision_chars" => Product("$=['A1'|'a-'|NULL]"),
+        "platform_region_country_subdivision_length" => Product("$=['A'|'ABCD']"),
+        "platform_region_country_subdivision_chars" => Product("$=['A1'|'a1']"),
         // A home-only row: an actor who lives here, an actor who lives elsewhere (a stub here), an
         // erased actor (no residency), and no actor row at all.
         "identity_profile_home" | "identity_profile_private_home" | "identity_notification_preference_home" | "identity_actor_account_home" | "identity_actor_login_home" | "identity_actor_presence_home" | "privacy_consent_home" | "mcp_grant_home" | "mcp_input_request_home" => Rows("actor_id={ACTOR} ;; actor_id={STUB} ;; actor_id={GONE} ;; actor_id={UUID2}"),
@@ -407,8 +424,8 @@ pub fn explicit(name: &str) -> Option<Spec> {
         "privacy_request_text_home" | "privacy_request_step_home" => Rows("request_id={UUID} ;; request_id={UUID2} ;; request_id={UUID3}"),
         "privacy_request_open_ix" => Product("$=['received'|'verified'|'in_progress'|'completed']"),
         // BD is seeded, so the test country is NP.
-        "platform_region_country_country_length" => Product("$=['NP'|'N']"),
-        "platform_region_country_country_upper" => Product("$=['NP'|'np']"),
+        "platform_region_country_country_length" => Product("$=['ZY'|'Z']"),
+        "platform_region_country_country_upper" => Product("$=['ZY'|'zy']"),
         "privacy_request_status_start" => Rows("status='received' ;; status='verified' ;; status='zz_unknown'"),
         "privacy_request_status_move" => Rows(
             "old_status='received', status='verified' ;; old_status='verified', status='received' ;; \
@@ -555,6 +572,7 @@ pub fn explicit(name: &str) -> Option<Spec> {
         "schedule_validation_issue_open_ix" | "platform_etl_quarantine_open_ix" => Product("$=[NULL|5]"),
         "season_program_known_year_uq" | "season_program_unknown_year_uq" => Product("$=[1448|NULL]"),
         "season_season_default_uq" | "season_season_country_uq" => Product("$=['BD'|NULL]"),
+        "privacy_retention_default_uq" | "privacy_retention_law_uq" => Product("until=[NULL|5000]; jurisdiction=[NULL|'bd']"),
         "stewardship_request_one_pending_uq" | "stewardship_request_pending_ix" => Product("$=['pending'|'approved']"),
         "stewardship_grant_one_active_uq" | "stewardship_grant_mosque_active_ix" => Product("$=[NULL|5]"),
         "community_review_pending_ix" => Product("$=['pending'|'published']"),

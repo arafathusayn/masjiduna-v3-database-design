@@ -4,18 +4,18 @@ This file is written by the `rcdc` program. Do not edit it by hand.
 
 - Engine: SQLite 3.54.1, the build bundled with the `rusqlite` crate 0.43.0. The application uses the same crate with its bundled build. The migrator and `rcdc` are one Cargo workspace with one `Cargo.lock`, so they link the same build.
 - The database was built by the migrator from the migrations folder, then the example file as the next version.
-- Schema objects read from `sqlite_schema`: 140 tables, 256 indexes, 177 triggers.
-- Decisions: 668 (560 CHECK, 32 partial-index WHERE, 76 trigger WHEN).
-- Conditions: 884. Test rows run on the engine: 2032.
+- Schema objects read from `sqlite_schema`: 140 tables, 258 indexes, 179 triggers.
+- Decisions: 675 (564 CHECK, 33 partial-index WHERE, 78 trigger WHEN).
+- Conditions: 894. Test rows run on the engine: 2061.
 - Result: **PASS**
 
 | Requirement | Covered by two rows | Impossible, proven | Missing |
 |---|---|---|---|
-| Condition changes the outcome (MC/DC) | 884 | 0 | 0 |
-| Condition varies, outcome stays 1 (RC/DC) | 50 | 834 | 0 |
-| Condition varies, outcome stays 0 (RC/DC) | 58 | 826 | 0 |
+| Condition changes the outcome (MC/DC) | 894 | 0 | 0 |
+| Condition varies, outcome stays 1 (RC/DC) | 50 | 844 | 0 |
+| Condition varies, outcome stays 0 (RC/DC) | 62 | 832 | 0 |
 
-Conditions that were also seen with the value NULL: 115 of 884.
+Conditions that were also seen with the value NULL: 118 of 894.
 
 ## Failures
 
@@ -39,13 +39,15 @@ Each line runs statements on SQLite and compares every result with the predictio
 | schedule history | schedule_revision, its no_update and no_delete triggers, schedule_slot_revision_belongs(_insert) | 912 | agree |
 | identifiers are never reused | AUTOINCREMENT on platform_public_change; plain key on platform_etl_quarantine as the contrast | 601 | agree |
 | aggregate revision check | directory_mosque.revision | 500 | agree |
-| access decisions | the access tables, the launch policies of 0002, the policy loader and abac::decide_exec | 42 | agree |
-| mosque residency | directory_mosque_region_insert, directory_mosque_region_country, platform_region_country, platform_cell | 5 | agree |
+| access decisions | the access tables, the launch policies of 0002, the policy loader and abac::decide_exec | 47 | agree |
+| mosque residency | directory_mosque_region_insert, directory_mosque_region_country, platform_region_country, platform_cell, region::resolve_exec, every row of platform_region | 25 | agree |
+| map changes keep held mosques | platform_region_country_keeps_held_insert, platform_region_country_keeps_held_until, region::held_of_country_exec | 8 | agree |
+| copy of a filled cell | every table: its rows copied through the engine's checks into a fresh cell of the same region, compared row for row | 135 | agree |
 | home-only tables | every _home trigger: a home actor, a stub, no residency, no cell row | 52 | agree |
-| erasure, backup, restore and replay | the dictionary's erasure plan (adapter erasure.rs), the _release triggers, privacy_erasure_ledger, identity_actor_erased_once | 1517 | agree |
-| bystanders of an erasure | the erasure plan: rows owned by another actor, with the subject in every agent and reference column, and the children of a mosque the subject submitted, decided and edited | 1645 | agree |
+| erasure, backup, restore and replay | the dictionary's erasure plan (adapter erasure.rs), the _release triggers, privacy_erasure_ledger, identity_actor_erased_once | 1774 | agree |
+| bystanders of an erasure | the erasure plan: rows owned by another actor, with the subject in every agent and reference column, and the children of a mosque the subject submitted, decided and edited | 1902 | agree |
 | two cells | fleet_check_exec, identity_actor_presence, its consent trigger, stubs, the home-only triggers, the presence walk, the wrong order | 9 | agree |
-| migrations through the migrator | allow-list, verified gate (admitted_exec), verified ledger (plan_exec), examples/later_features.sql | 182 | agree |
+| migrations through the migrator | allow-list, verified gate (admitted_exec), verified ledger (plan_exec), examples/later_features.sql | 192 | agree |
 
 ## Lifecycles
 
@@ -207,12 +209,12 @@ For each table with a `BEFORE UPDATE OF` trigger without WHEN, `UPDATE t SET c =
 | `platform_data_dictionary` | 11 | as listed |
 | `platform_data_table` | 8 | as listed |
 | `platform_domain_event` | 9 | as listed |
-| `platform_region_country` | 5 | as listed |
+| `platform_region_country` | 6 | as listed |
 | `privacy_consent` | 8 | as listed |
 | `privacy_processing_record` | 10 | as listed |
 | `privacy_request` | 13 | as listed |
 | `privacy_request_step` | 6 | as listed |
-| `privacy_retention` | 5 | as listed |
+| `privacy_retention` | 6 | as listed |
 | `privacy_transfer` | 7 | as listed |
 | `schedule_revision` | 9 | as listed |
 | `stewardship_grant` | 8 | as listed |
@@ -386,6 +388,9 @@ T, F and N are the values TRUE, FALSE and NULL that a condition took in the test
 | directory_mosque | `directory_mosque_id_uuid_length` | CHECK | 2 | `length(id) = 16` | TF | rows 1 and 2 | impossible (proven) | impossible (proven) |
 | directory_mosque | `directory_mosque_id_uuid_version` | CHECK | 2 | `hex(substr(id, 7, 1)) GLOB '7?'` | TF | rows 1 and 2 | impossible (proven) | impossible (proven) |
 | directory_mosque | `directory_mosque_id_uuid_variant` | CHECK | 2 | `hex(substr(id, 9, 1)) GLOB '[89AB]?'` | TF | rows 1 and 2 | impossible (proven) | impossible (proven) |
+| directory_mosque | `directory_mosque_subdivision_length` | CHECK | 4 | `(length(subdivision)) >= (1)` | TFN | rows 1 and 3 | impossible (proven) | impossible (proven) |
+| directory_mosque | `directory_mosque_subdivision_length` | CHECK | 4 | `(length(subdivision)) <= (3)` | TFN | rows 1 and 2 | impossible (proven) | impossible (proven) |
+| directory_mosque | `directory_mosque_subdivision_chars` | CHECK | 3 | `subdivision NOT GLOB '*[^A-Z0-9]*'` | TFN | rows 1 and 2 | impossible (proven) | impossible (proven) |
 | directory_mosque | `directory_mosque_name_not_blank` | CHECK | 2 | `length(trim(name)) > 0` | TF | rows 1 and 2 | impossible (proven) | impossible (proven) |
 | directory_mosque | `directory_mosque_timezone_not_blank` | CHECK | 2 | `length(trim(timezone)) > 0` | TF | rows 1 and 2 | impossible (proven) | impossible (proven) |
 | directory_mosque | `directory_mosque_lat_range` | CHECK | 5 | `(lat) >= (-90)` | TFN | rows 2 and 1 | impossible (proven) | impossible (proven) |
@@ -956,6 +961,8 @@ T, F and N are the values TRUE, FALSE and NULL that a condition took in the test
 | platform_region | `platform_region_code_chars` | CHECK | 2 | `code NOT GLOB '*[^a-z0-9_]*'` | TF | rows 1 and 2 | impossible (proven) | impossible (proven) |
 | platform_region_country | `platform_region_country_country_length` | CHECK | 2 | `length(country_code) = 2` | TF | rows 1 and 2 | impossible (proven) | impossible (proven) |
 | platform_region_country | `platform_region_country_country_upper` | CHECK | 2 | `country_code = upper(country_code)` | TF | rows 1 and 2 | impossible (proven) | impossible (proven) |
+| platform_region_country | `platform_region_country_subdivision_length` | CHECK | 2 | `length(subdivision) <= 3` | TF | rows 1 and 2 | impossible (proven) | impossible (proven) |
+| platform_region_country | `platform_region_country_subdivision_chars` | CHECK | 2 | `subdivision NOT GLOB '*[^A-Z0-9]*'` | TF | rows 1 and 2 | impossible (proven) | impossible (proven) |
 | platform_region_country | `platform_region_country_since_ms` | CHECK | 3 | `since > 0` | TF | rows 3 and 1 | impossible (proven) | impossible (proven) |
 | platform_region_country | `platform_region_country_until_after` | CHECK | 4 | `until > since` | TFN | rows 3 and 1 | impossible (proven) | impossible (proven) |
 | platform_region_country | `platform_region_country_current_uq` | index WHERE | 2 | `until IS NULL` | TF | rows 1 and 2 | impossible (proven) | impossible (proven) |
@@ -1020,7 +1027,10 @@ T, F and N are the values TRUE, FALSE and NULL that a condition took in the test
 | privacy_retention | `privacy_retention_days_min` | CHECK | 3 | `days >= 1` | TF | rows 2 and 1 | impossible (proven) | impossible (proven) |
 | privacy_retention | `privacy_retention_since_ms` | CHECK | 3 | `since > 0` | TF | rows 3 and 1 | impossible (proven) | impossible (proven) |
 | privacy_retention | `privacy_retention_until_after` | CHECK | 4 | `until > since` | TFN | rows 3 and 1 | impossible (proven) | impossible (proven) |
-| privacy_retention | `privacy_retention_current_uq` | index WHERE | 2 | `until IS NULL` | TF | rows 1 and 2 | impossible (proven) | impossible (proven) |
+| privacy_retention | `privacy_retention_default_uq` | index WHERE | 4 | `until IS NULL` | TF | rows 1 and 3 | impossible (proven) | rows 2 and 4 |
+| privacy_retention | `privacy_retention_default_uq` | index WHERE | 4 | `jurisdiction IS NULL` | TF | rows 1 and 2 | impossible (proven) | rows 3 and 4 |
+| privacy_retention | `privacy_retention_law_uq` | index WHERE | 4 | `until IS NULL` | TF | rows 2 and 4 | impossible (proven) | rows 1 and 3 |
+| privacy_retention | `privacy_retention_law_uq` | index WHERE | 4 | `jurisdiction IS NOT NULL` | TF | rows 2 and 1 | impossible (proven) | rows 4 and 3 |
 | privacy_processing_record | `privacy_processing_record_id_uuid_length` | CHECK | 2 | `length(id) = 16` | TF | rows 1 and 2 | impossible (proven) | impossible (proven) |
 | privacy_processing_record | `privacy_processing_record_id_uuid_version` | CHECK | 2 | `hex(substr(id, 7, 1)) GLOB '7?'` | TF | rows 1 and 2 | impossible (proven) | impossible (proven) |
 | privacy_processing_record | `privacy_processing_record_id_uuid_variant` | CHECK | 2 | `hex(substr(id, 9, 1)) GLOB '[89AB]?'` | TF | rows 1 and 2 | impossible (proven) | impossible (proven) |
@@ -1186,10 +1196,32 @@ T, F and N are the values TRUE, FALSE and NULL that a condition took in the test
 | platform_domain_event | `platform_domain_event_aggregate_id_release` | trigger WHEN | 7 | `(SELECT erased_at FROM identity_actor WHERE id = OLD.aggregate_id) IS NULL` | TF | rows 2 and 1 | rows 4 and 3 | rows 5 and 6 |
 | schedule_slot | `schedule_slot_revision_belongs_insert` | trigger WHEN | 3 | `(SELECT slot_id FROM schedule_revision WHERE id = NEW.current_revision_id) IS NOT NEW.id` | TF | rows 2 and 1 | impossible (proven) | impossible (proven) |
 | schedule_slot | `schedule_slot_revision_belongs` | trigger WHEN | 3 | `(SELECT slot_id FROM schedule_revision WHERE id = NEW.current_revision_id) IS NOT NEW.id` | TF | rows 2 and 1 | impossible (proven) | impossible (proven) |
-| directory_mosque | `directory_mosque_region_insert` | trigger WHEN | 3 | `EXISTS (SELECT 1 FROM platform_cell AS c JOIN platform_region_country AS rc ON rc.region = c.region
-                 WHERE rc.country_code = NEW.country_code AND rc.until IS NULL)` | TF | rows 1 and 2 | impossible (proven) | impossible (proven) |
-| directory_mosque | `directory_mosque_region_country` | trigger WHEN | 4 | `EXISTS (SELECT 1 FROM platform_cell AS c JOIN platform_region_country AS rc ON rc.region = c.region
-                 WHERE rc.country_code = NEW.country_code AND rc.until IS NULL)` | TF | rows 1 and 3 | impossible (proven) | impossible (proven) |
+| platform_region_country | `platform_region_country_keeps_held_insert` | trigger WHEN | 3 | `EXISTS (SELECT 1 FROM platform_cell AS c JOIN directory_mosque AS m ON m.country_code = NEW.country_code
+            WHERE c.region IS NOT COALESCE(
+               CASE WHEN NEW.until IS NULL AND NEW.subdivision = m.subdivision THEN NEW.region END,
+               (SELECT rc.region FROM platform_region_country AS rc
+                WHERE rc.id IS NOT NEW.id AND rc.country_code = m.country_code AND rc.subdivision = m.subdivision AND rc.until IS NULL),
+               CASE WHEN NEW.until IS NULL AND NEW.subdivision = '' THEN NEW.region END,
+               (SELECT rc.region FROM platform_region_country AS rc
+                WHERE rc.id IS NOT NEW.id AND rc.country_code = m.country_code AND rc.subdivision = '' AND rc.until IS NULL)))` | TF | rows 1 and 2 | impossible (proven) | impossible (proven) |
+| platform_region_country | `platform_region_country_keeps_held_until` | trigger WHEN | 2 | `EXISTS (SELECT 1 FROM platform_cell AS c JOIN directory_mosque AS m ON m.country_code = NEW.country_code
+            WHERE c.region IS NOT COALESCE(
+               CASE WHEN NEW.until IS NULL AND NEW.subdivision = m.subdivision THEN NEW.region END,
+               (SELECT rc.region FROM platform_region_country AS rc
+                WHERE rc.id IS NOT NEW.id AND rc.country_code = m.country_code AND rc.subdivision = m.subdivision AND rc.until IS NULL),
+               CASE WHEN NEW.until IS NULL AND NEW.subdivision = '' THEN NEW.region END,
+               (SELECT rc.region FROM platform_region_country AS rc
+                WHERE rc.id IS NOT NEW.id AND rc.country_code = m.country_code AND rc.subdivision = '' AND rc.until IS NULL)))` | TF | rows 1 and 2 | impossible (proven) | impossible (proven) |
+| directory_mosque | `directory_mosque_region_insert` | trigger WHEN | 7 | `EXISTS (SELECT 1 FROM platform_cell AS c WHERE c.region = COALESCE(
+                   (SELECT rc.region FROM platform_region_country AS rc
+                    WHERE rc.country_code = NEW.country_code AND rc.subdivision = NEW.subdivision AND rc.until IS NULL),
+                   (SELECT rc.region FROM platform_region_country AS rc
+                    WHERE rc.country_code = NEW.country_code AND rc.subdivision = '' AND rc.until IS NULL)))` | TF | rows 1 and 3 | impossible (proven) | impossible (proven) |
+| directory_mosque | `directory_mosque_region_country` | trigger WHEN | 7 | `EXISTS (SELECT 1 FROM platform_cell AS c WHERE c.region = COALESCE(
+                   (SELECT rc.region FROM platform_region_country AS rc
+                    WHERE rc.country_code = NEW.country_code AND rc.subdivision = NEW.subdivision AND rc.until IS NULL),
+                   (SELECT rc.region FROM platform_region_country AS rc
+                    WHERE rc.country_code = NEW.country_code AND rc.subdivision = '' AND rc.until IS NULL)))` | TF | rows 1 and 3 | impossible (proven) | impossible (proven) |
 | identity_profile | `identity_profile_home` | trigger WHEN | 4 | `EXISTS (SELECT 1 FROM platform_cell AS c JOIN identity_actor_residency AS r ON r.region = c.region
                 WHERE r.actor_id = NEW.actor_id AND r.until IS NULL)` | TF | rows 1 and 2 | impossible (proven) | impossible (proven) |
 | identity_profile_private | `identity_profile_private_home` | trigger WHEN | 4 | `EXISTS (SELECT 1 FROM platform_cell AS c JOIN identity_actor_residency AS r ON r.region = c.region

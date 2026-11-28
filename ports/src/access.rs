@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 //! The access decision, against the policy source port.
 //!
 //! `decide` builds the verified request from the policies and the facts and asks the verified

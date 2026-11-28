@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 //! The migration flow, written once against the ports. Every check must pass, or nothing of the
 //! file is applied:
 //!

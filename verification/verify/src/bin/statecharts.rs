@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 //! statecharts: writes statecharts/<lifecycle>.scxml for every lifecycle of the core.
 //! Run it from the database-design folder after a change to core/src/lifecycles.rs, then commit
 //! the files. `verify` fails when a fresh generation differs from the committed bytes.

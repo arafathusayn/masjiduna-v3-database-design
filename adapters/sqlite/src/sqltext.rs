@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Reads decisions out of the SQL text that the engine stores in `sqlite_schema`.
 //!
 //! This file is ordinary Rust. Verus does not check it. Its output is checked three ways

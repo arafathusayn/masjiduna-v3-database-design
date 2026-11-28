@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Reads the durable schema from the engine into the structs of the verified gate.
 //!
 //! This is ordinary Rust. Verus does not check it. It decides nothing: it reports what the

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Model of identifier allocation, and the shape of a UUID version 7.
 //!
 //! Schema objects: `INTEGER PRIMARY KEY AUTOINCREMENT` on the per-cell sequences

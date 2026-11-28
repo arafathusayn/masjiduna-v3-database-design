@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Compares the verified models with the engine.
 //!
 //! Each test runs many statements on SQLite. Before each statement it asks a function that
@@ -709,6 +710,14 @@ fn run_migrations(dir: &str, later: &str) -> Result<usize, String> {
         ("DROP COLUMN", "ALTER TABLE community_event DROP COLUMN description;".into(), Expect::AllowList),
         ("RENAME TO", "ALTER TABLE platform_schema_deprecation RENAME TO platform_schema_retired;".into(), Expect::AllowList),
         ("UPDATE", "UPDATE platform_locale SET label = 'x';".into(), Expect::AllowList),
+        ("closing a row of a table with no history", "UPDATE platform_locale SET until = 5 WHERE code = 'bn' AND until IS NULL;".into(), Expect::AllowList),
+        ("closing a person's residency rows", "UPDATE identity_actor_residency SET until = 1800000000000 WHERE region = 'bd' AND until IS NULL;".into(), Expect::AllowList),
+        ("closing rows without until IS NULL", "UPDATE platform_region_country SET until = 1800000000000 WHERE country_code = 'AE';".into(), Expect::AllowList),
+        ("closing rows with a second SET", "UPDATE platform_region_country SET until = 1800000000000, region = 'eu' WHERE country_code = 'AE' AND until IS NULL;".into(), Expect::AllowList),
+        ("closing rows with OR", "UPDATE platform_region_country SET until = 1800000000000 WHERE country_code = 'AE' OR until IS NULL;".into(), Expect::AllowList),
+        ("closing rows with a subquery", "UPDATE platform_region_country SET until = 1800000000000 WHERE country_code = (SELECT 'AE') AND until IS NULL;".into(), Expect::AllowList),
+        ("closing rows with an expression for until", "UPDATE platform_region_country SET until = 1 + 1 WHERE country_code = 'AE' AND until IS NULL;".into(), Expect::AllowList),
+        ("a retention rule for one law", "UPDATE privacy_retention SET until = 1800000000000 WHERE table_name = 'none' AND until IS NULL; INSERT INTO privacy_retention (table_name, jurisdiction, days, since) VALUES ('identity_profile', 'bd', 30, 1800000000000);".into(), Expect::Accepted),
         ("DELETE", "DELETE FROM platform_schema_deprecation;".into(), Expect::AllowList),
         ("PRAGMA", "PRAGMA foreign_keys = OFF;".into(), Expect::AllowList),
         ("INSERT OR REPLACE", "INSERT OR REPLACE INTO platform_locale (code, label, native_label) VALUES ('zz', 'x', 'x');".into(), Expect::AllowList),
@@ -764,6 +773,27 @@ fn run_migrations(dir: &str, later: &str) -> Result<usize, String> {
     // The control: the same gate admits the widening and the NOT IN text kept unchanged.
     gate_on_scratch(&base, |c| c.execute_batch(widen).map_err(|e| e.to_string())).map_err(|e| format!("gate control: {e}"))?;
     compared += 1;
+
+    // The remap of the example in a cell that already holds a mosque of the moved country is
+    // refused; in a cell with none it is applied.
+    for (region, mosque, want) in [("world", true, false), ("world", false, true)] {
+        let mut c = masjiduna_sqlite::connection::open_memory()?;
+        migrate_files(&mut c, &base_files(dir)?).map_err(|x| x.0)?;
+        masjiduna_sqlite::run::provision(&c, region, 1000).map_err(|x| x.0)?;
+        if mosque {
+            c.execute_batch(&format!(
+                "INSERT INTO directory_mosque (id, name, country_code, timezone, content_updated_at, created_at, updated_at) VALUES ({}, 'M', 'AE', 'UTC', 1000, 1000, 1000)",
+                fixtures::uid(0xb, 77)
+            ))
+            .map_err(|x| x.to_string())?;
+        }
+        let r = migrate_files(&mut c, &crate::files(dir, Some(later))?);
+        let held = matches!(&r, Err(x) if x.0.contains("moving them is not built"));
+        if r.is_ok() != want || (!want && !held) {
+            return Err(format!("the remap in a {region} cell {} a mosque of AE: {r:?}", if mosque { "with" } else { "without" }));
+        }
+        compared += 1;
+    }
 
     // The ledger, through the verified plan_exec.
     let files = crate::files(dir, Some(later))?;
@@ -845,8 +875,18 @@ pub fn run_all(schema: &str, later: &str) -> Result<Vec<ModelResult>, String> {
     });
     out.push(ModelResult {
         name: "mosque residency",
-        objects: "directory_mosque_region_insert, directory_mosque_region_country, platform_region_country, platform_cell",
+        objects: "directory_mosque_region_insert, directory_mosque_region_country, platform_region_country, platform_cell, region::resolve_exec, every row of platform_region",
         result: crate::cells::run_mosque_residency(schema),
+    });
+    out.push(ModelResult {
+        name: "map changes keep held mosques",
+        objects: "platform_region_country_keeps_held_insert, platform_region_country_keeps_held_until, region::held_of_country_exec",
+        result: crate::cells::run_map_changes(schema),
+    });
+    out.push(ModelResult {
+        name: "copy of a filled cell",
+        objects: "every table: its rows copied through the engine's checks into a fresh cell of the same region, compared row for row",
+        result: crate::cells::run_copy(schema),
     });
     out.push(ModelResult {
         name: "home-only tables",

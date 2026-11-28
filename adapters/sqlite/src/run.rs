@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 //! The SQLite side of the migration flow. The flow itself is `masjiduna_ports::migration::migrate`,
 //! written once against the ports; this file implements the ports for SQLite:
 //!
@@ -152,6 +153,43 @@ impl<'c> SqliteEngine<'c> {
     }
 }
 
+/// A table with history: columns `since` and `until`, a `<t>_fixed` trigger that refuses an
+/// update of every other column it lists and does not list `until`, and residency
+/// `same_everywhere` in the data dictionary. Only such a table may have
+/// its rows closed by a migration.
+fn history_table(conn: &Connection, t: &str) -> Result<(), String> {
+    let cols: Vec<String> = {
+        let mut st = conn.prepare("SELECT name FROM pragma_table_info(?1)").map_err(|e| e.to_string())?;
+        let v = st.query_map([t], |r| r.get(0)).map_err(|e| e.to_string())?.collect::<Result<_, _>>().map_err(|e| e.to_string())?;
+        v
+    };
+    let not = |why: &str| Err(format!("refused by the allow-list: UPDATE {t}: {why}; only a table with history may have rows closed"));
+    if !cols.iter().any(|c| c == "since") || !cols.iter().any(|c| c == "until") {
+        return not("the table has no since and until");
+    }
+    // Rows about people (residency, attributes) are never closed by a migration: only a table
+    // that is the same in every cell.
+    let residency: Option<String> = conn
+        .query_row("SELECT residency FROM platform_data_table WHERE table_name = ?1 AND until IS NULL", [t], |r| r.get(0))
+        .ok();
+    if residency.as_deref() != Some("same_everywhere") {
+        return not("the table is not same_everywhere in the data dictionary");
+    }
+    let sql: Option<String> = conn
+        .query_row("SELECT sql FROM sqlite_schema WHERE type = 'trigger' AND name = ?1 AND tbl_name = ?2", [format!("{t}_fixed"), t.to_string()], |r| r.get(0))
+        .ok();
+    let Some(sql) = sql else {
+        return not("the table has no _fixed trigger");
+    };
+    let upper = sql.to_ascii_uppercase();
+    let list = upper.split("UPDATE OF").nth(1).and_then(|x| x.split(" ON ").next()).unwrap_or("");
+    let listed: Vec<&str> = list.split(',').map(|x| x.trim()).collect();
+    if listed.iter().any(|x| *x == "UNTIL") || !cols.iter().filter(|c| *c != "until").all(|c| listed.contains(&c.to_ascii_uppercase().as_str())) {
+        return not("its _fixed trigger does not fix every column but until");
+    }
+    Ok(())
+}
+
 impl SchemaCatalogue for SqliteEngine<'_> {
     fn schema(&mut self) -> Result<Schema, String> {
         schema_of(self.conn, &mut self.names)
@@ -167,7 +205,12 @@ impl MigrationLedger for SqliteEngine<'_> {
 impl MigrationEngine for SqliteEngine<'_> {
     fn check_text(&self, file: &MigrationFile) -> Result<(), String> {
         let stmts = split(&file.text)?;
-        allow::check_file(&stmts).map(|_| ())
+        for a in allow::check_file(&stmts)? {
+            if let allow::Allowed::CloseHistory(t) = a {
+                history_table(self.conn, &t)?;
+            }
+        }
+        Ok(())
     }
 
     fn dry_run(&mut self, file: &MigrationFile) -> Result<Schema, String> {

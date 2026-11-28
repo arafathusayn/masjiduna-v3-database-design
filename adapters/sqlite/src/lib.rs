@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 //! The Masjiduna migration runner.
 //!
 //! A migration reaches the database only when three checks admit it: the allow-list

@@ -16,7 +16,9 @@ step.
    `uninterp`, `assume_specification`, `exec_allows_no_decreases_clause`, `assume_termination`,
    `rlimit`, `verifier::external`, `verus::trusted`, `--no-verify` or `--no-lifetime`. Every
    crate root must hold `#![forbid(unsafe_code)]`. Every item of the core must sit inside
-   `verus! { }`, so no unverified Rust hides in the core.
+   `verus! { }`, so no unverified Rust hides in the core. `LICENSE` must have the SHA-256 of the
+   AGPL version 3 text, every manifest must say `AGPL-3.0-only`, and every hand-written Rust
+   and SQL file must start with its SPDX line.
 2. **Verus** on the core with `--no-cheating`. It must report 0 errors.
 3. **Mutation checks.** Each mutant changes one piece of the core's code (for example, the
    ledger plan skips the checksum, or the lifecycle judge skips a pair it did not observe) and
@@ -31,6 +33,9 @@ step.
    whole migration flow.
 8. **`rcdc`** builds the database, adds `examples/later_features.sql` as the next version, and
    runs every test on the engine (below).
+9. **README diagrams.** `rcdc --diagrams` generates the README's two diagrams again: the crates
+   from the workspace manifests, and the schema's contexts from the built database. The README
+   must hold exactly that text. `--write` puts it there.
 
 ## What `rcdc` does
 
@@ -52,16 +57,23 @@ step.
   `INSERT OR REPLACE` and a trigger that deletes), the verified data dictionary check in the
   migrator (a column or table with no row, and rows that break a rule), the ledger, the access
   decision on the launch policies (with the cross-cell scenarios: a guest read abroad, a stub, an
-  MCP guest, a home-cell token and role, and the suspension that fails open abroad), revisions,
+  MCP guest, a home-cell token and role, and a stub blocked until its good standing is
+  confirmed, and again once it lapses), revisions,
   partial unique indexes and coupled columns.
-- **Regions.** Mosque residency (a country of this cell, of another cell, with no row, and no
-  cell row); every `home_only` table with a home actor, a stub, an actor with no residency and a
+- **Regions.** Mosque residency, for every row of `platform_region`: a cell for each region, a
+  country of each accepted in its own cell and refused in every other, a subdivision that falls
+  back to its country, a subdivision given to another region, a place with no row, and a
+  database with no cell row; each answer is compared with the verified resolver
+  (`region::resolve_exec`). A remap is refused in a cell that holds mosques of the place; every `home_only` table with a home actor, a stub, an actor with no residency and a
   database with no cell row; the erasure plan of the dictionary on one actor filled into every
   table, then a scan for zero, permanent row counts unchanged, a second run that changes nothing,
   and a backup taken first (`VACUUM INTO`), restored and replayed from the ledger; two cells side
   by side, with the verified fleet rule on both ledgers, a stub refusing the person's home rows,
   the presence walk erasing the stub, and the wrong order (a stub with no presence row) shown to
   leave the person in the other cell, so the test is known to be able to fail.
+- **Copy of a cell.** Every table is filled, then every row is inserted into a newly provisioned
+  cell through that cell's own checks (a row in a later state walks its lifecycle moves), and
+  the two cells are compared row for row. Every move, split or merge of cells is such a copy.
 - **Bystanders of an erasure.** Another actor owns a row in every table; the erased actor sits in
   every agent and reference column and submitted, decided and last edited the mosque those rows
   hang from. After the erasure every such row exists with only those columns moved to the erased
@@ -127,7 +139,8 @@ or rule is dropped, renamed, narrowed or changed. It does not judge the rows tha
 inserts. A migration can insert a wrong policy, and the gate admits it. The launch policies in
 `0002_launch_access_policies.sql` are reviewed by people.
 
-The presence and erasure models prove properties of two cells and of one actor. That the
+The presence model proves properties of a home cell and any number of other cells, and the
+erasure model of one actor. That the
 application walks every presence row, in every cell, is outside them. No test here judges
 whether a deployment meets a data protection law.
 

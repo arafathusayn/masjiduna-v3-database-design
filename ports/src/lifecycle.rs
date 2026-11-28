@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 //! The lifecycle source port: the status machines as an adapter stores them.
 use masjiduna_core::lifecycle::Machine;
 

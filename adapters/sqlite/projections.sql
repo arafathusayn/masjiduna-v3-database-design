@@ -1,3 +1,4 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
 -- Masjiduna database design: projections
 --
 -- A projection is derived from the tables of adapters/sqlite/migrations/ and can be rebuilt from them at any time.

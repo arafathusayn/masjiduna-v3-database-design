@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 //! rcdc: RC/DC coverage of every decision in the Masjiduna schema, on a real SQLite engine.
 //!
 //! Usage: rcdc <migrations-dir> <later-features.sql> <statecharts-dir> [report.md]
@@ -12,6 +13,7 @@
 
 mod cells;
 mod decisions;
+mod diagrams;
 mod fixtures;
 mod lifecycle_check;
 mod models;
@@ -123,6 +125,29 @@ fn kind_text(k: &DKind) -> &'static str {
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(|x| x.as_str()) == Some("--diagrams") {
+        // rcdc --diagrams <migrations-dir> <README.md> [--write]: the README's generated
+        // diagrams, from the manifests of the current folder and the built schema.
+        let (Some(dir), Some(readme)) = (args.get(2), args.get(3)) else {
+            eprintln!("usage: rcdc --diagrams <migrations-dir> <README.md> [--write]");
+            std::process::exit(2);
+        };
+        let write = args.get(4).map(|x| x.as_str()) == Some("--write");
+        let result = build(dir, None).and_then(|c| diagrams::generated(Path::new("."), &c)).and_then(|t| diagrams::check_readme(Path::new(readme), &t, write));
+        match result {
+            Ok(true) => println!("the README's diagrams equal a fresh generation"),
+            Ok(false) if write => println!("the README's diagrams were written"),
+            Ok(false) => {
+                eprintln!("the README's diagrams differ from a fresh generation: run rcdc --diagrams {dir} {readme} --write");
+                std::process::exit(1);
+            }
+            Err(x) => {
+                eprintln!("rcdc --diagrams could not run: {x}");
+                std::process::exit(2);
+            }
+        }
+        return;
+    }
     if args.len() < 4 {
         eprintln!("usage: rcdc <migrations-dir> <later-features.sql> <statecharts-dir> [report.md]");
         std::process::exit(2);
