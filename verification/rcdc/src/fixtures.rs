@@ -113,7 +113,7 @@ pub fn template(table: &str) -> Option<&'static str> {
         "access_policy_action" => "id=9001; policy_id={POLICY}; action='directory.mosque.read_public'",
         "access_policy_condition" => "id=9001; policy_id={POLICY}; position=0; left_attribute='suspended'; operator='present'; right_attribute=NULL; right_value=NULL",
         "access_policy_retirement" => "policy_id={POLICY}; retired_at=1000; reason='r'; retired_by={SYSTEM}",
-        "access_decision_log" => "occurred_at=1000; action='directory.mosque.read_public'; resource_type='directory.mosque'; reason='permit_policy'; policy_id={POLICY1}; request_id={UUID2}",
+        "access_decision_log" => "id=1; occurred_at=1000; action='directory.mosque.read_public'; resource_type='directory.mosque'; reason='permit_policy'; policy_id={POLICY1}; request_id={UUID2}",
         // MCP.
         "mcp_protocol_version" => "code='2099-01-01'",
         "mcp_input_kind" => "code='zz_probe'",
@@ -345,9 +345,9 @@ pub fn explicit(name: &str) -> Option<Spec> {
         "stewardship_grant_actor_id_release" => Rows(release_rows("actor_id", None)),
         "stewardship_grant_granted_by_release" => Rows(release_rows("granted_by", Some(""))),
         "privacy_processing_record_created_by_release" => Rows(release_rows("created_by", None)),
-        "platform_audit_log_resource_id_release" | "access_resource_attribute_resource_id_release" => {
-            Rows(release_rows("resource_id", None))
-        }
+        "platform_audit_log_resource_id_release" | "access_resource_attribute_resource_id_release" => Rows(release_rows("resource_id", None)),
+        // nullable: the NULL starts too
+        "access_decision_log_resource_id_release" => Rows(release_rows("resource_id", Some(""))),
         "platform_domain_event_aggregate_id_release" => Rows(release_rows("aggregate_id", None)),
         "privacy_request_actor_id_release" => Rows(release_rows("actor_id", Some(", subject_table='directory_mosque_staff', subject_row_id={UUID2}"))),
         "identity_actor_login_provider_start" => Product("$=['google'|'9google']"),

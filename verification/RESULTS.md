@@ -4,18 +4,18 @@ This file is written by the `rcdc` program. Do not edit it by hand.
 
 - Engine: SQLite 3.54.1, the build bundled with the `rusqlite` crate 0.43.0. The application uses the same crate with its bundled build. The migrator and `rcdc` are one Cargo workspace with one `Cargo.lock`, so they link the same build.
 - The database was built by the migrator from the migrations folder, then the example file as the next version.
-- Schema objects read from `sqlite_schema`: 140 tables, 256 indexes, 176 triggers.
-- Decisions: 666 (559 CHECK, 32 partial-index WHERE, 75 trigger WHEN).
-- Conditions: 877. Test rows run on the engine: 2017.
+- Schema objects read from `sqlite_schema`: 140 tables, 256 indexes, 177 triggers.
+- Decisions: 668 (560 CHECK, 32 partial-index WHERE, 76 trigger WHEN).
+- Conditions: 884. Test rows run on the engine: 2032.
 - Result: **PASS**
 
 | Requirement | Covered by two rows | Impossible, proven | Missing |
 |---|---|---|---|
-| Condition changes the outcome (MC/DC) | 877 | 0 | 0 |
-| Condition varies, outcome stays 1 (RC/DC) | 48 | 829 | 0 |
-| Condition varies, outcome stays 0 (RC/DC) | 55 | 822 | 0 |
+| Condition changes the outcome (MC/DC) | 884 | 0 | 0 |
+| Condition varies, outcome stays 1 (RC/DC) | 50 | 834 | 0 |
+| Condition varies, outcome stays 0 (RC/DC) | 58 | 826 | 0 |
 
-Conditions that were also seen with the value NULL: 111 of 877.
+Conditions that were also seen with the value NULL: 115 of 884.
 
 ## Failures
 
@@ -42,9 +42,10 @@ Each line runs statements on SQLite and compares every result with the predictio
 | access decisions | the access tables, the launch policies of 0002, the policy loader and abac::decide_exec | 42 | agree |
 | mosque residency | directory_mosque_region_insert, directory_mosque_region_country, platform_region_country, platform_cell | 5 | agree |
 | home-only tables | every _home trigger: a home actor, a stub, no residency, no cell row | 52 | agree |
-| erasure, backup, restore and replay | the dictionary's erasure plan (adapter erasure.rs), the _release triggers, privacy_erasure_ledger, identity_actor_erased_once | 137 | agree |
+| erasure, backup, restore and replay | the dictionary's erasure plan (adapter erasure.rs), the _release triggers, privacy_erasure_ledger, identity_actor_erased_once | 1517 | agree |
+| bystanders of an erasure | the erasure plan: rows owned by another actor, with the subject in every agent and reference column, and the children of a mosque the subject submitted, decided and edited | 1645 | agree |
 | two cells | fleet_check_exec, identity_actor_presence, its consent trigger, stubs, the home-only triggers, the presence walk, the wrong order | 9 | agree |
-| migrations through the migrator | allow-list, verified gate (admitted_exec), verified ledger (plan_exec), examples/later_features.sql | 180 | agree |
+| migrations through the migrator | allow-list, verified gate (admitted_exec), verified ledger (plan_exec), examples/later_features.sql | 182 | agree |
 
 ## Lifecycles
 
@@ -190,6 +191,7 @@ For each table with a `BEFORE UPDATE OF` trigger without WHEN, `UPDATE t SET c =
 |---|---|---|
 | `access_action` | 5 | as listed |
 | `access_attribute` | 6 | as listed |
+| `access_decision_log` | 9 | as listed |
 | `access_policy` | 11 | as listed |
 | `access_policy_retirement` | 4 | as listed |
 | `access_resource_attribute` | 11 | as listed |
@@ -202,7 +204,7 @@ For each table with a `BEFORE UPDATE OF` trigger without WHEN, `UPDATE t SET c =
 | `mcp_task` | 16 | as listed |
 | `mcp_token` | 8 | as listed |
 | `platform_audit_log` | 11 | as listed |
-| `platform_data_dictionary` | 10 | as listed |
+| `platform_data_dictionary` | 11 | as listed |
 | `platform_data_table` | 8 | as listed |
 | `platform_domain_event` | 9 | as listed |
 | `platform_region_country` | 5 | as listed |
@@ -238,7 +240,7 @@ These 101 triggers have no WHEN, so they hold no decision. Each was fired once w
 | `access_policy_condition_no_delete` | the statement was refused |
 | `access_policy_retirement_fixed` | the statement was refused |
 | `access_policy_retirement_no_delete` | the statement was refused |
-| `access_decision_log_no_update` | the statement was refused |
+| `access_decision_log_fixed` | the statement was refused |
 | `mcp_protocol_version_no_delete` | the statement was refused |
 | `mcp_client_no_delete` | the statement was refused |
 | `mcp_scope_no_delete` | the statement was refused |
@@ -944,6 +946,9 @@ T, F and N are the values TRUE, FALSE and NULL that a condition took in the test
 | access_policy_retirement | `access_policy_retirement_retired_by_release` | trigger WHEN | 7 | `NEW.retired_by IS NOT OLD.retired_by` | TF | rows 3 and 6 | impossible (proven) | rows 1 and 7 |
 | access_policy_retirement | `access_policy_retirement_retired_by_release` | trigger WHEN | 7 | `NEW.retired_by IS NOT X'00000000000070008000000000000001'` | TF | rows 3 and 1 | rows 4 and 2 | rows 6 and 7 |
 | access_policy_retirement | `access_policy_retirement_retired_by_release` | trigger WHEN | 7 | `(SELECT erased_at FROM identity_actor WHERE id = OLD.retired_by) IS NULL` | TF | rows 2 and 1 | rows 4 and 3 | rows 5 and 6 |
+| access_decision_log | `access_decision_log_resource_id_release` | trigger WHEN | 9 | `NEW.resource_id IS NOT OLD.resource_id` | TF | rows 3 and 6 | impossible (proven) | rows 1 and 7 |
+| access_decision_log | `access_decision_log_resource_id_release` | trigger WHEN | 9 | `NEW.resource_id IS NOT X'00000000000070008000000000000001'` | TF | rows 3 and 1 | rows 4 and 2 | rows 6 and 7 |
+| access_decision_log | `access_decision_log_resource_id_release` | trigger WHEN | 9 | `(SELECT erased_at FROM identity_actor WHERE id = OLD.resource_id) IS NULL` | TF | rows 2 and 1 | rows 4 and 3 | rows 5 and 6 |
 | mcp_grant | `mcp_grant_actor_id_release` | trigger WHEN | 7 | `NEW.actor_id IS NOT OLD.actor_id` | TF | rows 3 and 6 | impossible (proven) | rows 1 and 7 |
 | mcp_grant | `mcp_grant_actor_id_release` | trigger WHEN | 7 | `NEW.actor_id IS NOT X'00000000000070008000000000000001'` | TF | rows 3 and 1 | rows 4 and 2 | rows 6 and 7 |
 | mcp_grant | `mcp_grant_actor_id_release` | trigger WHEN | 7 | `(SELECT erased_at FROM identity_actor WHERE id = OLD.actor_id) IS NULL` | TF | rows 2 and 1 | rows 4 and 3 | rows 5 and 6 |
@@ -993,6 +998,10 @@ T, F and N are the values TRUE, FALSE and NULL that a condition took in the test
 | platform_data_table | `platform_data_table_since_ms` | CHECK | 3 | `since > 0` | TF | rows 3 and 1 | impossible (proven) | impossible (proven) |
 | platform_data_table | `platform_data_table_until_after` | CHECK | 4 | `until > since` | TFN | rows 3 and 1 | impossible (proven) | impossible (proven) |
 | platform_data_table | `platform_data_table_current_uq` | index WHERE | 2 | `until IS NULL` | TF | rows 1 and 2 | impossible (proven) | impossible (proven) |
+| platform_data_dictionary | `platform_data_dictionary_role_closed` | CHECK | 6 | `(actor_role) = ('owner')` | TFN | rows 1 and 5 | impossible (proven) | impossible (proven) |
+| platform_data_dictionary | `platform_data_dictionary_role_closed` | CHECK | 6 | `(actor_role) = ('agent')` | TFN | rows 2 and 5 | impossible (proven) | impossible (proven) |
+| platform_data_dictionary | `platform_data_dictionary_role_closed` | CHECK | 6 | `(actor_role) = ('reference')` | TFN | rows 3 and 5 | impossible (proven) | impossible (proven) |
+| platform_data_dictionary | `platform_data_dictionary_role_closed` | CHECK | 6 | `(actor_role) = ('part_of')` | TFN | rows 4 and 5 | impossible (proven) | impossible (proven) |
 | platform_data_dictionary | `platform_data_dictionary_category_closed` | CHECK | 7 | `(category) = ('none')` | TF | rows 1 and 7 | impossible (proven) | impossible (proven) |
 | platform_data_dictionary | `platform_data_dictionary_category_closed` | CHECK | 7 | `(category) = ('pseudonym')` | TF | rows 2 and 7 | impossible (proven) | impossible (proven) |
 | platform_data_dictionary | `platform_data_dictionary_category_closed` | CHECK | 7 | `(category) = ('attached')` | TF | rows 3 and 7 | impossible (proven) | impossible (proven) |

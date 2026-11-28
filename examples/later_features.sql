@@ -117,32 +117,38 @@ CREATE TABLE directory_mosque_capacity (
 
 -- The example's own rows of the data dictionary: a migration that adds a table or a column
 -- adds its rows in the same file, or the runner refuses it.
+
+-- The example's own rows of the data dictionary: a migration that adds a table or a column
+-- adds its rows in the same file, or the runner refuses it.
+
+-- The example's own rows of the data dictionary: a migration that adds a table or a column
+-- adds its rows in the same file, or the runner refuses it.
 -- BEGIN data dictionary (generated; one row for each table and each column)
 INSERT INTO platform_data_table (table_name, residency, erasure, content_owner, purpose, since) VALUES
   ('directory_mosque_link', 'local', 'keep', 'mosque', 'directory', 1764288000000),
   ('community_event_category', 'same_everywhere', 'keep', 'platform', NULL, 1764288000000),
   ('giving_campaign', 'local', 'release', 'mosque', 'directory', 1764288000000),
   ('directory_mosque_capacity', 'local', 'keep', 'mosque', 'directory', 1764288000000);
-INSERT INTO platform_data_dictionary (table_name, column_name, category, subject, legal_class, is_published, note, since) VALUES
-  ('directory_mosque_link', 'id', 'none', 'none', 'public', 1, NULL, 1764288000000),
-  ('directory_mosque_link', 'mosque_id', 'none', 'none', 'public', 1, NULL, 1764288000000),
-  ('directory_mosque_link', 'kind', 'none', 'none', 'public', 1, NULL, 1764288000000),
-  ('directory_mosque_link', 'url', 'none', 'none', 'public', 1, NULL, 1764288000000),
-  ('directory_mosque_link', 'created_at', 'none', 'none', 'public', 1, NULL, 1764288000000),
-  ('community_event_category', 'code', 'none', 'none', 'internal', 0, NULL, 1764288000000),
-  ('community_event_category', 'label', 'none', 'none', 'internal', 0, NULL, 1764288000000),
-  ('community_event_category', 'retired_at', 'none', 'none', 'internal', 0, NULL, 1764288000000),
-  ('giving_campaign', 'id', 'none', 'none', 'public', 1, NULL, 1764288000000),
-  ('giving_campaign', 'mosque_id', 'none', 'none', 'public', 1, NULL, 1764288000000),
-  ('giving_campaign', 'title', 'none', 'none', 'public', 1, NULL, 1764288000000),
-  ('giving_campaign', 'goal_minor', 'none', 'none', 'public', 1, NULL, 1764288000000),
-  ('giving_campaign', 'currency', 'none', 'none', 'public', 1, NULL, 1764288000000),
-  ('giving_campaign', 'status', 'none', 'none', 'public', 1, NULL, 1764288000000),
-  ('giving_campaign', 'revision', 'none', 'none', 'public', 1, NULL, 1764288000000),
-  ('giving_campaign', 'created_at', 'none', 'none', 'public', 1, NULL, 1764288000000),
-  ('giving_campaign', 'updated_at', 'none', 'none', 'public', 1, NULL, 1764288000000),
-  ('directory_mosque_capacity', 'mosque_id', 'none', 'none', 'public', 1, NULL, 1764288000000),
-  ('directory_mosque_capacity', 'capacity', 'none', 'none', 'public', 1, NULL, 1764288000000),
-  ('directory_mosque_capacity', 'updated_at', 'none', 'none', 'public', 1, NULL, 1764288000000),
-  ('community_event', 'category', 'none', 'none', 'public', 1, NULL, 1764288000000);
+INSERT INTO platform_data_dictionary (table_name, column_name, category, subject, legal_class, is_published, actor_role, note, since) VALUES
+  ('directory_mosque_link', 'id', 'none', 'none', 'public', 1, NULL, NULL, 1764288000000),
+  ('directory_mosque_link', 'mosque_id', 'none', 'none', 'public', 1, NULL, NULL, 1764288000000),
+  ('directory_mosque_link', 'kind', 'none', 'none', 'public', 1, NULL, NULL, 1764288000000),
+  ('directory_mosque_link', 'url', 'none', 'none', 'public', 1, NULL, NULL, 1764288000000),
+  ('directory_mosque_link', 'created_at', 'none', 'none', 'public', 1, NULL, NULL, 1764288000000),
+  ('community_event_category', 'code', 'none', 'none', 'internal', 0, NULL, NULL, 1764288000000),
+  ('community_event_category', 'label', 'none', 'none', 'internal', 0, NULL, NULL, 1764288000000),
+  ('community_event_category', 'retired_at', 'none', 'none', 'internal', 0, NULL, NULL, 1764288000000),
+  ('giving_campaign', 'id', 'none', 'none', 'public', 1, NULL, NULL, 1764288000000),
+  ('giving_campaign', 'mosque_id', 'none', 'none', 'public', 1, NULL, NULL, 1764288000000),
+  ('giving_campaign', 'title', 'none', 'none', 'public', 1, NULL, NULL, 1764288000000),
+  ('giving_campaign', 'goal_minor', 'none', 'none', 'public', 1, NULL, NULL, 1764288000000),
+  ('giving_campaign', 'currency', 'none', 'none', 'public', 1, NULL, NULL, 1764288000000),
+  ('giving_campaign', 'status', 'none', 'none', 'public', 1, NULL, NULL, 1764288000000),
+  ('giving_campaign', 'revision', 'none', 'none', 'public', 1, NULL, NULL, 1764288000000),
+  ('giving_campaign', 'created_at', 'none', 'none', 'public', 1, NULL, NULL, 1764288000000),
+  ('giving_campaign', 'updated_at', 'none', 'none', 'public', 1, NULL, NULL, 1764288000000),
+  ('directory_mosque_capacity', 'mosque_id', 'none', 'none', 'public', 1, NULL, NULL, 1764288000000),
+  ('directory_mosque_capacity', 'capacity', 'none', 'none', 'public', 1, NULL, NULL, 1764288000000),
+  ('directory_mosque_capacity', 'updated_at', 'none', 'none', 'public', 1, NULL, NULL, 1764288000000),
+  ('community_event', 'category', 'none', 'none', 'public', 1, NULL, NULL, 1764288000000);
 -- END data dictionary

@@ -62,6 +62,13 @@ step.
   by side, with the verified fleet rule on both ledgers, a stub refusing the person's home rows,
   the presence walk erasing the stub, and the wrong order (a stub with no presence row) shown to
   leave the person in the other cell, so the test is known to be able to fail.
+- **Bystanders of an erasure.** Another actor owns a row in every table; the erased actor sits in
+  every agent and reference column and submitted, decided and last edited the mosque those rows
+  hang from. After the erasure every such row exists with only those columns moved to the erased
+  actor. On this cell and on the one-actor cell, the verified model's decisions (`goes_exec`,
+  `revoked_exec`) for every row are compared with the engine. Both tests fail on the earlier
+  erasure plan that treated every actor column as the subject's, so they are known to be able to
+  fail.
 - **REPLACE.** Every table that keeps its rows is tried with `INSERT OR REPLACE` over a kept row
   and must refuse. A contrast run without `recursive_triggers` must show the row replaced, so the
   test is known to be able to fail.

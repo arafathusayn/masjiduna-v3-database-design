@@ -227,10 +227,40 @@ const MUTANTS_LIST: &[Mutant] = &[
         to: "    if true {\n        Db { rows: db.rows.map_values(|r: Row| release_row(r, s)), ..db }",
     },
     Mutant {
-        name: "erasure_delete_skips_personal_value",
+        name: "erasure_revoke_by_any_actor_column",
         file: "erasure.rs",
-        from: "    r.deletes && names(r, s)",
-        to: "    r.deletes && r.actors.contains(s)",
+        from: "    if owns(r, s) {\n        Row { active: false, ..r }",
+        to: "    if names(r, s) {\n        Row { active: false, ..r }",
+    },
+    Mutant {
+        name: "erasure_delete_by_any_actor_column",
+        file: "erasure.rs",
+        from: "    r.deletes && owns(r, s)\n",
+        to: "    r.deletes && names(r, s)\n",
+    },
+    Mutant {
+        name: "erasure_keeps_own_content",
+        file: "erasure.rs",
+        from: "    r.deletes && owns(r, s)\n",
+        to: "    r.deletes && r.personal_of == Some(s)\n",
+    },
+    Mutant {
+        name: "residency_owner_on_any_column",
+        file: "residency.rs",
+        from: "(c.role != ROLE_OWNER || bearing) && ",
+        to: "",
+    },
+    Mutant {
+        name: "residency_actor_value_unowned",
+        file: "residency.rs",
+        from: "    if value && !(t.erasure == ER_DELETE_ROW && owner) {",
+        to: "    if value && !(t.erasure == ER_DELETE_ROW) {",
+    },
+    Mutant {
+        name: "residency_agent_in_delete_table_unreleased",
+        file: "residency.rs",
+        from: "!(erasure == ER_DELETE_ROW && c.role\n        == ROLE_OWNER)",
+        to: "!(erasure == ER_DELETE_ROW)",
     },
     Mutant {
         name: "erasure_release_before_revoke",

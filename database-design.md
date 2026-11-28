@@ -452,6 +452,21 @@ Each item needs the owner. None is settled by this design.
    platform role holds in one cell or in all (today a role given at home does not reach a stub);
    a suspension or erasure fails open abroad until the application carries it along the
    presence rows.
+
+   **Recommended, not built (the owner has not decided): a stub starts blocked until the home
+   cell confirms it.** It needs no schema change and can be added later as rows only: the
+   operators `present` and `absent` exist, attributes and policies are rows, and
+   `access_subject_attribute` has `valid_until`. The rows would be:
+
+   - an assigned subject attribute for good standing, written in the other cell when the home
+     cell confirms the person (the home cell is asked at that moment anyway, because it writes
+     the presence row first), with a `valid_until` so that it lapses unless it is renewed;
+   - one deny policy for an actor whose `home_region` differs from `cell_region`, who has no
+     current good standing, on an action whose `account_required` is 1.
+
+   The expiry bounds the time during which a later suspension at home is not seen abroad. The
+   cost: one confirmation from the home cell on first use abroad, and a renewal before each
+   expiry.
 12. **For a lawyer.** Whether the Act of 2026, its regulations or the National Data Management
    Act, 2026 require a copy in Bangladesh for any class of data held here; the basis for each
    stub transfer; the legal class of each column (our working assignment today); whether staff
@@ -879,8 +894,9 @@ what stays with the application, the operators and a lawyer.
 - The Act of 2026 has no English text yet. Every quotation of it in this repository is our
   translation. The regulations under it, and the National Data Management Act, 2026, were not
   read.
-- Religious belief is sensitive data under both laws, so every row linked to an actor is
-  treated as sensitive: a follow, a review, a stewardship request, a program.
+- Religious belief is sensitive data under the Act of 2026 (section 2). The GDPR text was not
+  fetched for this work, so its Article 9 is not quoted or relied on here. Every row linked to an
+  actor is treated as sensitive: a follow, a review, a stewardship request, a program.
 
 ### 18.2 One database per region
 
@@ -912,7 +928,9 @@ Countries map to regions in `platform_region_country`.
   person there. Any write, and any read that needs to know who asks, needs a stub with a
   presence row first.
 - **Identifiers are UUIDv7 (RFC 9562), stored as 16-byte BLOBs**, so a row keeps its id when it
-  is copied between cells and two cells never mint the same id. Each id column has three named
+  is copied between cells. That two cells never mint the same id rests on the 74 random bits of
+  each UUIDv7 (with the millisecond in front): a collision is very unlikely, which is a
+  probability, not a proof, and the primary keys refuse one if it happens. Each id column has three named
   CHECKs: 16 bytes, version 7, variant `10`. The adapter gives the lower-case canonical text at
   every edge. The actor id is version 7 too (the owner's choice): the account's creation time
   stays inside the tombstone's id. An INTEGER key is allowed only where nothing references it and
@@ -970,7 +988,15 @@ Every table and every column has a current row in `platform_data_table` and
 a new one). A table states its residency (`home_only`, `local`, `same_everywhere`, `cell_log`),
 its one erasure action, its content owner and its purpose. A column states a category (`none`,
 `pseudonym`, `attached`, `personal`, `sensitive`, `secret_hash`), whose data it is (`none`,
-`actor`, `non_actor`, `any`), a legal class and whether it is published.
+`actor`, `non_actor`, `any`), a legal class, whether it is published, and for an id that may be
+an actor's its **role** in an erasure (`actor_role`):
+
+- `owner`: the row is the person's own (a profile, a follow, a review, a consent, a grant held);
+- `agent`: the person acted on a row that is someone else's or the mosque's (`granted_by`,
+  `decided_by`, `submitted_by`, the author of a schedule revision, the actor of an audit row);
+- `reference`: an id that may be an actor's, with no foreign key (`resource_id`, `aggregate_id`);
+- `part_of`: a foreign key to a row of the same owner (a token to its grant, a note to its
+  attribute row, a request's text to the request). Erasure follows no other foreign key.
 
 - **The legal class is our working assignment.** Under section 29 of the Act the Government
   classifies data, and its schedule was not read. A published personal column has class
@@ -980,7 +1006,12 @@ its one erasure action, its content owner and its purpose. A column states a cat
   refuses the file if a table or column has no row, or a row breaks a rule: an actor foreign key
   that is not a pseudonym; a published column whose class is not public; personal data in a
   permanent table; `attached` data in a permanent table whose actor columns cannot all be
-  released; a fixed actor column with no release path; a `home_only` table without its home
+  released; a fixed actor column with no release path (an agent or a reference needs one even in a
+  `delete_row` table, because the rows it sits in are someone else's and are kept); an actor id
+  with no role, or a role on the wrong kind of column; a `part_of` key whose parent has no owner;
+  an actor's personal, sensitive or secret value in a table that is not `delete_row` with an owner
+  (so the erasure of its owner reaches it, and a table of people who are not actors, such as a
+  mosque's staff, is never touched by an actor's erasure); a `home_only` table without its home
   trigger. A new column therefore ships with its dictionary row in the same file.
 - **Values that a law owns** (lawful bases, purposes, refusal grounds, request kinds, transfer
   mechanisms, jurisdictions with their response days, legal classes) are rows of lookup tables,
@@ -996,26 +1027,45 @@ its one erasure action, its content owner and its purpose. A column states a cat
 
 The verified model (`core/src/erasure.rs`) fixes the order, and the adapter
 (`adapters/sqlite/src/erasure.rs`) derives each step from the dictionary, not from a list in
-code:
+code. A row is the subject's own when an `owner` column holds the subject, or a `part_of` key
+leads to a row that is.
 
-1. **revoke** active grants, attributes and MCP grants, and withdraw pending requests;
-2. **delete** the person's own content: every row of a `delete_row` table that names them, or
-   leads to a row that does, through foreign keys;
+1. **revoke** the subject's own active rows (grants and attributes held, MCP grants) and
+   withdraw its pending requests. A grant or role the subject gave someone else stays active, and
+   a suspension the subject set on someone else stays in force;
+2. **delete** the subject's own content: the rows of `delete_row` tables that are the subject's
+   own. A row the subject only decided, granted or edited (a review it moderated, the staff of a
+   mosque it submitted) is not the subject's and is kept;
 3. **mark**: set `identity_actor.erased_at` once (a trigger refuses a second value) and write
    one row of `privacy_erasure_ledger`;
-4. **release**: every remaining column that names the person is re-pointed to the one seeded
-   erased actor. A `_release` trigger allows exactly that change, only when the old actor has
-   `erased_at` set, and nothing else in the row changes. This covers ids that may be an actor
-   with no foreign key (`platform_audit_log.resource_id`, `access_decision_log.resource_id`,
-   `access_resource_attribute.resource_id`, `platform_domain_event.aggregate_id`). An old id from
-   the legacy system is found through `platform_legacy_id_map`.
+4. **release**: every remaining owner, agent and reference column that holds the person is
+   re-pointed to the one seeded erased actor (a TEXT id from the legacy system is set to NULL). A
+   `_release` trigger allows exactly that change, only when the old actor has `erased_at` set, and
+   nothing else in the row changes. An old id from the legacy system is found through
+   `platform_legacy_id_map`.
 
 What remains is the tombstone (`identity_actor`: id, kind, `erased_at`) and the ledger row. The
-core proves that after the steps no row names the person, that other rows are unchanged, that
-permanent rows are kept, that two runs equal one, that a stopped run is finished by running again,
-and that restoring a backup and replaying the ledger gives a clean cell. The runner does the
-same on SQLite: one actor in every table, erasure, a scan for zero, permanent row counts
-unchanged, a backup taken first (`VACUUM INTO`), restored and replayed.
+core proves, of the model:
+
+- after the steps no row names the person, and the person is marked and in the ledger;
+- a row of a `delete_row` table that is the person's own is gone;
+- a row that is not the person's own is kept, its active flag and its owner are unchanged, and
+  it differs from before only in the actor columns that held the person, which now hold the
+  erased actor;
+- permanent rows are kept; release adds no active row owned by the erased actor;
+- two runs equal one; a stopped run is finished by running again; restoring a backup and
+  replaying the ledger gives a cell in which no erased person is named.
+
+**What the proof does not cover.** The model has the `delete_row` and release actions only. A
+`set_null` table and free text of anyone (subject `any`) are not modelled: nothing finds a person
+inside free text, so an erasure request names those rows and the application clears them. That
+the SQL of the plan follows the model is tested on SQLite, not proven: one actor in every table
+(erasure, a scan for zero, permanent row counts unchanged, a backup taken first with `VACUUM
+INTO`, restored and replayed); and a bystander cell, where another person owns a row in every
+table, the erased person sits in every agent and reference column, and submitted, decided and
+last edited the mosque those rows hang from. After the erasure every such row is kept with only
+those columns moved. On both cells the verified model's decision for each row (gone or kept,
+revoked or not) is compared with what the engine did.
 
 **Across cells**, revocation and release run in the home cell and then in every cell that the
 presence rows name. The protocol model proves that this reaches every stub when the presence

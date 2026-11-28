@@ -125,32 +125,46 @@ pub fn run_home_only(schema: &str) -> Result<usize, String> {
 /// Inserts the template row of every table with each actor column, and each identifier that may
 /// be an actor's, set to `subject`. Returns the number of tables filled.
 fn fill(conn: &Connection, subject: &str) -> Result<usize, String> {
+    let old = format!("'{OLD_ID}'");
+    fill_with(conn, &|_role, text| Some(if text { old.clone() } else { subject.to_string() }), None, &[subject, &old], &[])
+}
+
+/// The fill, with the value of each actor column chosen by its dictionary role (`pick` returns
+/// None to keep the template's value), and `swap` replacing one literal in the setup rows.
+/// `marks` are the values that make a row one that must land.
+fn fill_with(
+    conn: &Connection,
+    pick: &dyn Fn(Option<&str>, bool) -> Option<String>,
+    swap: Option<(&str, &str)>,
+    marks: &[&str],
+    skip: &[&str],
+) -> Result<usize, String> {
     let mut st = conn
         .prepare("SELECT table_name FROM platform_data_table WHERE until IS NULL AND table_name NOT IN ('platform_cell', 'identity_actor', 'identity_actor_residency') ORDER BY table_name")
         .map_err(e)?;
     let tables: Vec<String> = st.query_map([], |r| r.get(0)).map_err(e)?.collect::<Result<_, _>>().map_err(e)?;
     let mut n = 0;
-    for t in &tables {
+    for t in tables.iter().filter(|t| !skip.contains(&t.as_str())) {
         let template = fixtures::template(t).ok_or_else(|| format!("no template row for {t}"))?;
         let mut row = fixtures::pairs(&fixtures::expand(template), ";")?;
         let mut c = conn
             .prepare(
-                "SELECT column_name FROM platform_data_dictionary WHERE until IS NULL AND table_name = ?1 \
+                "SELECT column_name, actor_role FROM platform_data_dictionary WHERE until IS NULL AND table_name = ?1 \
                  AND category = 'pseudonym' AND subject IN ('actor', 'any')",
             )
             .map_err(e)?;
-        let cols: Vec<String> = c.query_map([t], |r| r.get(0)).map_err(e)?.collect::<Result<_, _>>().map_err(e)?;
+        let cols: Vec<(String, Option<String>)> = c.query_map([t], |r| Ok((r.get(0)?, r.get(1)?))).map_err(e)?.collect::<Result<_, _>>().map_err(e)?;
         let text: Vec<String> = {
             let mut q = conn.prepare("SELECT name FROM pragma_table_info(?1) WHERE type = 'TEXT'").map_err(e)?;
             let v: Vec<String> = q.query_map([t], |r| r.get(0)).map_err(e)?.collect::<Result<_, _>>().map_err(e)?;
             v
         };
-        for col in cols {
-            let value = if text.contains(&col) { format!("'{OLD_ID}'") } else { subject.to_string() };
-            // a revocation is the system's; the subject's own rows are active
+        for (col, role) in cols {
+            // a revocation is the system's; the rows of the fill are active
             if col == "revoked_by" {
                 continue;
             }
+            let Some(value) = pick(role.as_deref(), text.contains(&col)) else { continue };
             match row.iter_mut().find(|(x, _)| *x == col) {
                 Some(x) => x.1 = value,
                 None => row.push((col, value)),
@@ -168,6 +182,9 @@ fn fill(conn: &Connection, subject: &str) -> Result<usize, String> {
             }
             // the tables share setup rows (a lookup row, a parent row); the first one wins
             let mut one = fixtures::expand(s).replacen("INSERT INTO", "INSERT OR IGNORE INTO", 1);
+            if let Some((from, to)) = swap {
+                one = one.replace(from, to);
+            }
             for (col, v) in &row {
                 one = one.replace(&format!("{{{col}}}"), v);
             }
@@ -180,8 +197,8 @@ fn fill(conn: &Connection, subject: &str) -> Result<usize, String> {
         sql.push_str(&format!("INSERT OR IGNORE INTO {t} ({}) VALUES ({});", names.join(", "), vals.join(", ")));
         conn.execute_batch(&sql).map_err(|x| format!("fill {t}: {x}"))?;
         // the last statement is the table's own row: it must land when it names the subject
-        if conn.changes() == 0 && vals.iter().any(|v| *v == subject || *v == format!("'{OLD_ID}'")) {
-            return Err(format!("fill {t}: the subject's row was not inserted"));
+        if conn.changes() == 0 && vals.iter().any(|v| marks.contains(v)) {
+            return Err(format!("fill {t}: the row was not inserted"));
         }
         n += 1;
     }
@@ -216,7 +233,9 @@ pub fn run_erasure(schema: &str) -> Result<usize, String> {
     let _ = std::fs::remove_file(&path);
     conn.execute_batch(&format!("VACUUM INTO '{}'", path.display())).map_err(e)?;
     let before = permanent_counts(&conn)?;
+    let rows_before = snapshot(&conn)?;
     let first = erase_actor(&conn, &actor, 5000)?;
+    let compared = compare_with_model(&conn, &rows_before, &snapshot(&conn)?, &rusqlite::types::Value::Blob(actor.0 .0.to_vec()), &old)?;
     let left = scan(&conn, &actor, &old)?;
     if !left.is_empty() {
         return Err(format!("after erasure these columns still name the subject: {left:?}"));
@@ -252,7 +271,194 @@ pub fn run_erasure(schema: &str) -> Result<usize, String> {
     if !left.is_empty() {
         return Err(format!("after restore and replay these columns still name the subject: {left:?}"));
     }
-    Ok(filled + 4)
+    Ok(filled + compared + 4)
+}
+
+// ---------------------------------------------------------------------------------------
+// Bystanders: erasing one person must not touch other people's rows.
+// ---------------------------------------------------------------------------------------
+
+/// Every row of every table, as (column names, values), sorted, for a before/after comparison.
+fn snapshot(conn: &Connection) -> Result<Snap, String> {
+    let tables = masjiduna_sqlite::schema::table_names(conn)?;
+    let mut out = Vec::new();
+    for t in tables {
+        let mut st = conn.prepare(&format!("SELECT * FROM {t}")).map_err(e)?;
+        let names: Vec<String> = st.column_names().map(|x| x.to_string()).collect();
+        let n = names.len();
+        let mut rows = st.query([]).map_err(e)?;
+        let mut v = Vec::new();
+        while let Some(r) = rows.next().map_err(e)? {
+            v.push((0..n).map(|i| r.get(i)).collect::<Result<Vec<rusqlite::types::Value>, _>>().map_err(e)?);
+        }
+        v.sort_by_key(|r| format!("{r:?}"));
+        out.push((t, names, v));
+    }
+    Ok(out)
+}
+
+type Snap = Vec<(String, Vec<String>, Vec<Vec<rusqlite::types::Value>>)>;
+
+/// The verified model's decision for every row, compared with what the engine did. For each row
+/// before the erasure the runner finds, from the dictionary, whether it is the subject's own (an
+/// owner column holds the subject, or a part_of foreign key leads to a row that is); the
+/// verified `goes_exec` and `revoked_exec` say whether the row must be gone and whether it must
+/// be revoked; the engine's row after the erasure, matched by primary key, must agree.
+fn compare_with_model(conn: &Connection, before: &Snap, after: &Snap, subject: &rusqlite::types::Value, old_ids: &[String]) -> Result<usize, String> {
+    use masjiduna_core::erasure::{goes_exec, revoked_exec};
+    use rusqlite::types::Value;
+    let erased = Value::Blob(masjiduna_ports::ids::ERASED_ACTOR.0 .0.to_vec());
+    let released = |v: &Value| if v == subject { erased.clone() } else { v.clone() };
+    let find = |snap: &Snap, t: &str| snap.iter().find(|(x, _, _)| x == t).map(|(_, n, r)| (n.clone(), r.clone()));
+    // the owned rows of each table, by table name and row index, to a fixed point
+    let mut owned: std::collections::HashSet<(String, usize)> = std::collections::HashSet::new();
+    let mut meta: Vec<(String, bool, Vec<usize>, Vec<(usize, String, String)>)> = Vec::new();
+    for (t, names, _) in before {
+        let erasure: Option<String> = conn.query_row("SELECT erasure FROM platform_data_table WHERE until IS NULL AND table_name = ?1", [t], |r| r.get(0)).ok();
+        let Some(erasure) = erasure else { continue };
+        if erasure == "tombstone" || erasure == "ledger" {
+            continue;
+        }
+        let r = roles(conn, t)?;
+        let owners: Vec<usize> = names.iter().enumerate().filter(|(_, n)| r.iter().any(|(c, ro)| c == *n && ro == "owner")).map(|(i, _)| i).collect();
+        let mut parts = Vec::new();
+        let mut f = conn.prepare("SELECT \"from\", \"table\", \"to\" FROM pragma_foreign_key_list(?1)").map_err(e)?;
+        let fks: Vec<(String, String, String)> = f.query_map([t], |x| Ok((x.get(0)?, x.get(1)?, x.get(2)?))).map_err(e)?.collect::<Result<_, _>>().map_err(e)?;
+        for (from, parent, to) in fks {
+            if r.iter().any(|(c, ro)| *c == from && ro == "part_of") {
+                let i = names.iter().position(|n| *n == from).ok_or("no column")?;
+                parts.push((i, parent, to));
+            }
+        }
+        meta.push((t.clone(), erasure == "delete_row", owners, parts));
+    }
+    loop {
+        let mut grew = false;
+        for (t, _, owners, parts) in &meta {
+            let (_, rows) = find(before, t).ok_or("no table")?;
+            for (k, row) in rows.iter().enumerate() {
+                if owned.contains(&(t.clone(), k)) {
+                    continue;
+                }
+                let mut own = owners.iter().any(|&i| row[i] == *subject || matches!(&row[i], Value::Text(x) if old_ids.contains(x)));
+                for (i, parent, to) in parts {
+                    if let Some((pn, prow)) = find(before, parent) {
+                        let pi = pn.iter().position(|n| n == to).ok_or("no parent column")?;
+                        own |= prow.iter().enumerate().any(|(pk, pr)| pr[pi] == row[*i] && owned.contains(&(parent.clone(), pk)));
+                    }
+                }
+                if own {
+                    owned.insert((t.clone(), k));
+                    grew = true;
+                }
+            }
+        }
+        if !grew {
+            break;
+        }
+    }
+    let mut n = 0;
+    for (t, deletes, _, _) in &meta {
+        let (names, rows) = find(before, t).ok_or("no table")?;
+        let (_, now) = find(after, t).ok_or("no table after")?;
+        let mut st = conn.prepare("SELECT name FROM pragma_table_info(?1) WHERE pk > 0 ORDER BY pk").map_err(e)?;
+        let pk: Vec<String> = st.query_map([t], |r| r.get(0)).map_err(e)?.collect::<Result<_, _>>().map_err(e)?;
+        let pk: Vec<usize> = pk.iter().filter_map(|c| names.iter().position(|n| n == c)).collect();
+        let revoked_at = names.iter().position(|n| n == "revoked_at");
+        for (k, row) in rows.iter().enumerate() {
+            let own = owned.contains(&(t.clone(), k));
+            let key: Vec<Value> = pk.iter().map(|&i| released(&row[i])).collect();
+            let later = now.iter().find(|r| pk.iter().map(|&i| r[i].clone()).collect::<Vec<_>>() == key);
+            let must_go = goes_exec(*deletes, own);
+            if must_go != later.is_none() {
+                return Err(format!("{t}, row {k}: the model says {}, the engine {}", if must_go { "gone" } else { "kept" }, if later.is_none() { "deleted it" } else { "kept it" }));
+            }
+            if let (Some(i), Some(l)) = (revoked_at, later) {
+                let active = row[i] == Value::Null;
+                let must_revoke = revoked_exec(active, own);
+                let was_revoked = active && l[i] != Value::Null;
+                if must_revoke != was_revoked {
+                    return Err(format!("{t}, row {k}: the model says revoked = {must_revoke}, the engine {was_revoked}"));
+                }
+            }
+            n += 1;
+        }
+    }
+    Ok(n)
+}
+
+fn roles(conn: &Connection, table: &str) -> Result<Vec<(String, String)>, String> {
+    let mut st = conn
+        .prepare("SELECT column_name, actor_role FROM platform_data_dictionary WHERE until IS NULL AND table_name = ?1 AND actor_role IS NOT NULL")
+        .map_err(e)?;
+    let v = st.query_map([table], |r| Ok((r.get(0)?, r.get(1)?))).map_err(e)?.collect::<Result<_, _>>().map_err(e)?;
+    Ok(v)
+}
+
+/// A is erased. B owns a row in every table, and A sits in every agent and reference column of
+/// those rows; A also submitted, decided and last edited the mosque that the rows hang from.
+/// After the erasure every one of those rows exists, its active flags are unchanged, and it
+/// differs only in the agent and reference columns that held A, now the erased actor.
+pub fn run_bystander(schema: &str) -> Result<usize, String> {
+    let conn = crate::build(schema, None)?;
+    let (a, b) = (lit("ACTOR"), lit("ACTOR2"));
+    let a_id = id_of("ACTOR")?;
+    let old_b = "'legacy-2'".to_string();
+    conn.execute_batch(&format!(
+        "INSERT INTO directory_mosque (id, name, country_code, timezone, status, submitted_by, content_updated_by, content_updated_at, created_at, updated_at) \
+         VALUES ({m}, 'Mosque', 'BD', 'Asia/Dhaka', 'pending', {a}, {a}, 1000, 1000, 1000); \
+         UPDATE directory_mosque SET status = 'published', decided_by = {a}, decided_at = 1000 WHERE id = {m};",
+        m = lit("MOSQUE")
+    ))
+    .map_err(|x| format!("the subject's mosque: {x}"))?;
+    let pick = |role: Option<&str>, text: bool| match role {
+        Some("owner") => Some(if text { old_b.clone() } else { b.clone() }),
+        Some("agent") | Some("reference") => Some(a.clone()),
+        _ => None,
+    };
+    let filled = fill_with(&conn, &pick, Some((&a, &b)), &[&a, &b, &old_b], &["directory_mosque"])?;
+    let before = snapshot(&conn)?;
+    erase_actor(&conn, &a_id, 5000)?;
+    let after = snapshot(&conn)?;
+    let erased = rusqlite::types::Value::Blob(masjiduna_ports::ids::ERASED_ACTOR.0 .0.to_vec());
+    let a_val = rusqlite::types::Value::Blob(a_id.0 .0.to_vec());
+    let mut checked = 0;
+    let mut wrong: Vec<String> = Vec::new();
+    for ((t, names, rows), (_, _, got)) in before.iter().zip(after.iter()) {
+        if t == "identity_actor" || t == "privacy_erasure_ledger" {
+            continue;
+        }
+        let moved: Vec<usize> = {
+            let r = roles(&conn, t)?;
+            names.iter().enumerate().filter(|(_, n)| r.iter().any(|(c, ro)| c == *n && (ro == "agent" || ro == "reference"))).map(|(i, _)| i).collect()
+        };
+        let owner: Vec<usize> = {
+            let r = roles(&conn, t)?;
+            names.iter().enumerate().filter(|(_, n)| r.iter().any(|(c, ro)| c == *n && ro == "owner")).map(|(i, _)| i).collect()
+        };
+        // A's own rows (only A's residency here) go; every other row stays, A released.
+        let mut want: Vec<Vec<rusqlite::types::Value>> = rows
+            .iter()
+            .filter(|r| !owner.iter().any(|&i| r[i] == a_val))
+            .map(|r| r.iter().enumerate().map(|(i, v)| if moved.contains(&i) && *v == a_val { erased.clone() } else { v.clone() }).collect())
+            .collect();
+        want.sort_by_key(|r| format!("{r:?}"));
+        if &want != got {
+            let lost = want.iter().filter(|r| !got.contains(r)).count();
+            let extra = got.iter().filter(|r| !want.contains(r)).count();
+            wrong.push(format!("{t} ({lost} kept rows gone or changed, {extra} rows not as release leaves them)"));
+        }
+        checked += 1;
+    }
+    if !wrong.is_empty() {
+        return Err(format!("after the erasure of A, other people's rows were changed in {} tables: {}", wrong.len(), wrong.join(", ")));
+    }
+    let stragglers = scan(&conn, &a_id, &[])?;
+    if !stragglers.is_empty() {
+        return Err(format!("after the erasure these columns still name A: {stragglers:?}"));
+    }
+    let compared = compare_with_model(&conn, &before, &after, &a_val, &[])?;
+    Ok(filled + checked + compared)
 }
 
 // ---------------------------------------------------------------------------------------

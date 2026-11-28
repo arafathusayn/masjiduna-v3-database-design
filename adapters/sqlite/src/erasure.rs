@@ -3,10 +3,13 @@
 //! a stop after any step is finished by running `erase_actor` again from the start.
 //!
 //! What it acts on comes from the current dictionary rows, not from a list in this file:
-//! - the subject's columns of a table are its `pseudonym` columns whose subject is an actor or
-//!   anyone (this includes polymorphic ids such as `platform_audit_log.resource_id`);
-//! - a row belongs to the subject when one of those columns holds the subject, or when a foreign
-//!   key leads to a row that belongs to the subject;
+//! - each actor column has a role: `owner` (the row is the person's own), `agent` (the person
+//!   acted on a row that is someone else's or the mosque's) or `reference` (an id that may be an
+//!   actor's, with no foreign key, such as `platform_audit_log.resource_id`);
+//! - a row is the subject's own when an owner column holds the subject, or when a `part_of`
+//!   foreign key leads to a row that is the subject's own. No other foreign key is followed;
+//! - revoke and delete act only on the subject's own rows; release acts on every owner, agent
+//!   and reference column that holds the subject;
 //! - a TEXT column of those kinds holds an old id from the legacy system; it names the subject
 //!   when `platform_legacy_id_map` maps that old id to the subject. The map is read once, before
 //!   any delete, and its own rows are deleted last;
@@ -28,9 +31,9 @@ fn hex(b: &[u8]) -> String {
 }
 
 struct Plan {
-    /// (table, erasure action, the subject's columns with their declared type)
-    tables: Vec<(String, String, Vec<(String, String)>)>,
-    /// (child table, child column, parent table, parent column)
+    /// (table, erasure action, the actor columns: name, declared type, role)
+    tables: Vec<(String, String, Vec<(String, String, String)>)>,
+    /// The part_of foreign keys: (child table, child column, parent table, parent column)
     fks: Vec<(String, String, String, String)>,
 }
 
@@ -42,17 +45,21 @@ fn plan(conn: &Connection) -> Result<Plan, String> {
     for (t, action) in rows {
         let mut c = conn
             .prepare(
-                "SELECT d.column_name, i.type FROM platform_data_dictionary AS d JOIN pragma_table_info(?1) AS i ON i.name = d.column_name \
-                 WHERE d.until IS NULL AND d.table_name = ?1 AND d.category = 'pseudonym' AND d.subject IN ('actor', 'any') ORDER BY d.column_name",
+                "SELECT d.column_name, i.type, d.actor_role FROM platform_data_dictionary AS d JOIN pragma_table_info(?1) AS i ON i.name = d.column_name \
+                 WHERE d.until IS NULL AND d.table_name = ?1 AND d.actor_role IN ('owner', 'agent', 'reference') ORDER BY d.column_name",
             )
             .map_err(e)?;
-        let cols: Vec<(String, String)> = c.query_map([&t], |r| Ok((r.get(0)?, r.get(1)?))).map_err(e)?.collect::<Result<_, _>>().map_err(e)?;
-        let mut f = conn.prepare("SELECT \"from\", \"table\", \"to\" FROM pragma_foreign_key_list(?1)").map_err(e)?;
+        let cols: Vec<(String, String, String)> =
+            c.query_map([&t], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map_err(e)?.collect::<Result<_, _>>().map_err(e)?;
+        let mut f = conn
+            .prepare(
+                "SELECT f.\"from\", f.\"table\", f.\"to\" FROM pragma_foreign_key_list(?1) AS f JOIN platform_data_dictionary AS d \
+                 ON d.table_name = ?1 AND d.column_name = f.\"from\" AND d.until IS NULL AND d.actor_role = 'part_of'",
+            )
+            .map_err(e)?;
         let list: Vec<(String, String, Option<String>)> = f.query_map([&t], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map_err(e)?.collect::<Result<_, _>>().map_err(e)?;
         for (from, parent, to) in list {
-            if parent != "identity_actor" {
-                fks.push((t.clone(), from, parent, to.unwrap_or_else(|| "rowid".to_string())));
-            }
+            fks.push((t.clone(), from, parent, to.unwrap_or_else(|| "rowid".to_string())));
         }
         tables.push((t, action, cols));
     }
@@ -78,17 +85,18 @@ fn legacy_ids(conn: &Connection, s: &str) -> Result<String, String> {
     Ok(v.iter().map(|x| format!("'{}'", x.replace('\'', "''"))).collect::<Vec<_>>().join(", "))
 }
 
-/// The SQL condition "this row of `table` belongs to the subject", through at most `depth`
-/// foreign keys.
-fn belongs(p: &Plan, table: &str, s: &str, legacy: &str, depth: u32) -> String {
+/// The SQL condition "this row of `table` is the subject's own": an owner column holds the
+/// subject, or a part_of foreign key leads to a row that is the subject's own (at most `depth`
+/// edges).
+fn owned(p: &Plan, table: &str, s: &str, legacy: &str, depth: u32) -> String {
     let mut parts: Vec<String> = Vec::new();
     if let Some((_, _, cols)) = p.tables.iter().find(|(t, _, _)| t == table) {
-        parts.extend(cols.iter().map(|(c, ty)| names(c, ty, s, legacy)));
+        parts.extend(cols.iter().filter(|(_, _, r)| r == "owner").map(|(c, ty, _)| names(c, ty, s, legacy)));
     }
     if depth > 0 {
         for (child, col, parent, pcol) in &p.fks {
             if child == table && parent != table {
-                let inner = belongs(p, parent, s, legacy, depth - 1);
+                let inner = owned(p, parent, s, legacy, depth - 1);
                 if inner != "0" {
                     parts.push(format!("{col} IN (SELECT {pcol} FROM {parent} WHERE {inner})"));
                 }
@@ -134,15 +142,17 @@ pub fn erase_actor(conn: &Connection, actor: &ActorId, now: i64) -> Result<Erase
     let p = plan(conn)?;
     let legacy = legacy_ids(conn, &s)?;
     let mut out = Erased::default();
-    // 1. Revoke active rows and withdraw pending requests, so that no released row is active.
-    for (t, _, cols) in &p.tables {
+    // 1. Revoke the subject's own active rows and withdraw its pending requests, so that no
+    //    released row is active. A grant the subject gave someone else stays active.
+    for (t, _, _) in &p.tables {
         let have = columns(conn, t)?;
         if have.iter().any(|c| c == "revoked_at") {
-            let by = if have.iter().any(|c| c == "revoked_by") { format!(", revoked_by = {}", hex(&SYSTEM_ACTOR.0 .0)) } else { String::new() };
-            for (c, ty) in cols.iter().filter(|(c, _)| c != "revoked_by") {
-                let w = names(c, ty, &s, &legacy);
-                out.revoked += conn.execute(&format!("UPDATE {t} SET revoked_at = {now}{by} WHERE {w} AND revoked_at IS NULL"), []).map_err(e)?;
+            let w = owned(&p, t, &s, &legacy, 3);
+            if w == "0" {
+                continue;
             }
+            let by = if have.iter().any(|c| c == "revoked_by") { format!(", revoked_by = {}", hex(&SYSTEM_ACTOR.0 .0)) } else { String::new() };
+            out.revoked += conn.execute(&format!("UPDATE {t} SET revoked_at = {now}{by} WHERE ({w}) AND revoked_at IS NULL"), []).map_err(e)?;
         }
     }
     out.revoked += conn
@@ -155,7 +165,7 @@ pub fn erase_actor(conn: &Connection, actor: &ActorId, now: i64) -> Result<Erase
         .tables
         .iter()
         .filter(|(_, a, _)| a == "delete_row")
-        .map(|(t, _, _)| (t.clone(), belongs(&p, t, &s, &legacy, 3)))
+        .map(|(t, _, _)| (t.clone(), owned(&p, t, &s, &legacy, 3)))
         .filter(|(_, w)| w != "0")
         .collect();
     deletes.sort_by_key(|(t, _)| t == "platform_legacy_id_map");
@@ -163,7 +173,7 @@ pub fn erase_actor(conn: &Connection, actor: &ActorId, now: i64) -> Result<Erase
     for _pass in 0..8 {
         let mut next = Vec::new();
         for (t, w) in pending {
-            match conn.execute(&format!("DELETE FROM {t} WHERE {w}"), []) {
+            match conn.execute(&format!("DELETE FROM {t} WHERE ({w})"), []) {
                 Ok(n) => out.deleted += n,
                 Err(x) if x.to_string().contains("FOREIGN KEY") => next.push((t, w)),
                 Err(x) => return Err(format!("delete from {t}: {x}")),
@@ -193,7 +203,7 @@ pub fn erase_actor(conn: &Connection, actor: &ActorId, now: i64) -> Result<Erase
         if action == "tombstone" || action == "ledger" {
             continue;
         }
-        for (c, ty) in cols {
+        for (c, ty, _) in cols {
             let to = if ty == "BLOB" { erased.clone() } else { "NULL".to_string() };
             let w = names(c, ty, &s, &legacy);
             out.released += conn.execute(&format!("UPDATE {t} SET {c} = {to} WHERE {w}"), []).map_err(e)?;
@@ -217,7 +227,7 @@ pub fn scan(conn: &Connection, actor: &ActorId, old_ids: &[String]) -> Result<Ve
         if action == "tombstone" || action == "ledger" {
             continue;
         }
-        for (c, ty) in cols {
+        for (c, ty, _) in cols {
             let w = names(c, ty, &s, &legacy);
             let n: i64 = conn.query_row(&format!("SELECT count(*) FROM {t} WHERE {w}"), [], |r| r.get(0)).map_err(e)?;
             if n != 0 {

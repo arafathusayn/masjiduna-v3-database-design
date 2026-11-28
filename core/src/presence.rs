@@ -219,11 +219,11 @@ pub proof fn witness_stub_before_presence_is_missed(c: Cells, a: int, k: nat)
         !c.other.rows.dom().contains(k),
     ensures
         ({
-            let wrong = add_row(create_stub(c, a), k, Row { permanent: false, deletes: true, actors: seq![a], personal_of: Some(a), active: true });
+            let wrong = add_row(create_stub(c, a), k, Row { permanent: false, deletes: true, owner: Some(a), actors: seq![], personal_of: Some(a), active: true });
             !clean(erase_other(erase_home(wrong, a), a).other, a)
         }),
 {
-    let r = Row { permanent: false, deletes: true, actors: seq![a], personal_of: Some(a), active: true };
+    let r = Row { permanent: false, deletes: true, owner: Some(a), actors: seq![], personal_of: Some(a), active: true };
     let wrong = add_row(create_stub(c, a), k, r);
     let done = erase_other(erase_home(wrong, a), a);
     assert(done.other.rows.dom().contains(k));

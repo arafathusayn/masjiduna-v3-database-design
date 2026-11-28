@@ -675,6 +675,16 @@ fn run_migrations(dir: &str, later: &str) -> Result<usize, String> {
         ("a new column with no dictionary row", "ALTER TABLE directory_mosque ADD COLUMN accessibility_note TEXT;".into(), Expect::Dictionary),
         ("a new table with no dictionary rows", "CREATE TABLE community_poll (id BLOB PRIMARY KEY NOT NULL, mosque_id BLOB NOT NULL REFERENCES directory_mosque (id) ON DELETE RESTRICT) STRICT; CREATE INDEX community_poll_mosque_ix ON community_poll (mosque_id); ".into(), Expect::Dictionary),
         (
+            "an actor's personal value in a table that no actor owns",
+            "ALTER TABLE directory_mosque_staff ADD COLUMN added_by_phone TEXT; INSERT INTO platform_data_dictionary (table_name, column_name, category, subject, legal_class, since) VALUES ('directory_mosque_staff', 'added_by_phone', 'personal', 'actor', 'confidential', 2000);".into(),
+            Expect::Dictionary,
+        ),
+        (
+            "an owner role on a column that holds no actor id",
+            "ALTER TABLE directory_mosque_staff ADD COLUMN badge TEXT; INSERT INTO platform_data_dictionary (table_name, column_name, category, subject, legal_class, actor_role, since) VALUES ('directory_mosque_staff', 'badge', 'none', 'none', 'public', 'owner', 2000);".into(),
+            Expect::Dictionary,
+        ),
+        (
             "a personal column in a permanent table",
             "ALTER TABLE directory_mosque ADD COLUMN founder_name TEXT; INSERT INTO platform_data_dictionary (table_name, column_name, category, subject, legal_class, since) VALUES ('directory_mosque', 'founder_name', 'personal', 'non_actor', 'confidential', 2000);".into(),
             Expect::Dictionary,
@@ -847,6 +857,11 @@ pub fn run_all(schema: &str, later: &str) -> Result<Vec<ModelResult>, String> {
         name: "erasure, backup, restore and replay",
         objects: "the dictionary's erasure plan (adapter erasure.rs), the _release triggers, privacy_erasure_ledger, identity_actor_erased_once",
         result: crate::cells::run_erasure(schema),
+    });
+    out.push(ModelResult {
+        name: "bystanders of an erasure",
+        objects: "the erasure plan: rows owned by another actor, with the subject in every agent and reference column, and the children of a mosque the subject submitted, decided and edited",
+        result: crate::cells::run_bystander(schema),
     });
     out.push(ModelResult {
         name: "two cells",

@@ -8,14 +8,20 @@
 //! are revoked first.
 //!
 //! A row is reduced to what erasure acts on: whether its table is permanent, whether erasure
-//! deletes it, the actor columns it holds, whose personal value it holds (if any), and whether it
-//! is an active row. The dictionary rules (residency.rs) give the well-formedness that the
-//! theorems need: a permanent row's erasure is release, and a row that holds an actor's personal
-//! value is deleted by erasure.
+//! deletes it, whose own row it is (its `owner` column, or the owner of its parent through a
+//! `part_of` foreign key), its other actor columns (`agent` and `reference` in the dictionary),
+//! whose personal value it holds (if any), and whether it is an active row. The dictionary rules
+//! (residency.rs) give the well-formedness that the theorems need: a permanent row's erasure is
+//! release, and a row that holds an actor's personal value is that actor's own and is deleted by
+//! erasure.
 //!
 //! Erasure is four steps that may stop after any step and be run again from the start:
-//! revoke, delete, mark, release. Release refuses to move an actor that is not marked erased,
-//! as the release triggers do.
+//! revoke, delete, mark, release. Revoke and delete act only on the subject's own rows; release
+//! acts on every column that names the subject. Release refuses to move an actor that is not
+//! marked erased, as the release triggers do.
+//!
+//! Not modelled: a `set_null` table and free text of anyone (`subject` `any`). Nothing finds a
+//! person inside free text; an erasure request names those rows, and the application clears them.
 use vstd::prelude::*;
 
 verus! {
@@ -29,7 +35,10 @@ pub struct Row {
     pub permanent: bool,
     /// The table's erasure action is delete_row.
     pub deletes: bool,
-    /// The actor columns of the row, by position.
+    /// The actor whose own row this is: the owner column, or the owner of the parent row through
+    /// a part_of foreign key. None for a row that is the mosque's or the cell's.
+    pub owner: Option<int>,
+    /// The other actor columns of the row (agents and references), by position.
     pub actors: Seq<int>,
     /// The actor whose personal value the row holds.
     pub personal_of: Option<int>,
@@ -48,7 +57,7 @@ pub struct Db {
 /// The dictionary rules, as they apply to rows.
 pub open spec fn row_wf(r: Row) -> bool {
     &&& (r.permanent ==> !r.deletes)
-    &&& (r.personal_of is Some ==> r.deletes)
+    &&& (r.personal_of is Some ==> r.deletes && r.owner == r.personal_of)
 }
 
 pub open spec fn wf(db: Db) -> bool {
@@ -56,16 +65,22 @@ pub open spec fn wf(db: Db) -> bool {
 }
 
 pub open spec fn names(r: Row, s: int) -> bool {
-    r.actors.contains(s) || r.personal_of == Some(s)
+    r.owner == Some(s) || r.actors.contains(s) || r.personal_of == Some(s)
+}
+
+/// The row is the subject's own.
+pub open spec fn owns(r: Row, s: int) -> bool {
+    r.owner == Some(s)
 }
 
 // ---------------------------------------------------------------------------------------
 // The four steps.
 // ---------------------------------------------------------------------------------------
 
-/// 1. Revoke the subject's active rows (grants, attributes) and withdraw pending requests.
+/// 1. Revoke the subject's own active rows (grants, attributes) and withdraw its pending
+/// requests. A row the subject only granted or decided is someone else's and stays active.
 pub open spec fn revoke_row(r: Row, s: int) -> Row {
-    if r.actors.contains(s) {
+    if owns(r, s) {
         Row { active: false, ..r }
     } else {
         r
@@ -76,9 +91,9 @@ pub open spec fn revoke(db: Db, s: int) -> Db {
     Db { rows: db.rows.map_values(|r: Row| revoke_row(r, s)), ..db }
 }
 
-/// 2. Delete the subject's own content: every row of a delete_row table that names the subject.
+/// 2. Delete the subject's own content: every row of a delete_row table that is the subject's.
 pub open spec fn deleted(r: Row, s: int) -> bool {
-    r.deletes && names(r, s)
+    r.deletes && owns(r, s)
 }
 
 pub open spec fn delete(db: Db, s: int) -> Db {
@@ -97,7 +112,11 @@ pub open spec fn mark(db: Db, s: int) -> Db {
 /// 4. Release: every actor column that names the subject is re-pointed to the erased actor. The
 /// release triggers allow it only from an actor whose erased_at is set.
 pub open spec fn release_row(r: Row, s: int) -> Row {
-    Row { actors: r.actors.map_values(|a: int| if a == s { erased_actor() } else { a }), ..r }
+    Row {
+        owner: if r.owner == Some(s) { Some(erased_actor()) } else { r.owner },
+        actors: r.actors.map_values(|a: int| if a == s { erased_actor() } else { a }),
+        ..r
+    }
 }
 
 pub open spec fn release(db: Db, s: int) -> Db {
@@ -141,11 +160,16 @@ proof fn lemma_released_row(r: Row, s: int)
         s != erased_actor(),
     ensures
         !release_row(r, s).actors.contains(s),
+        release_row(r, s).owner != Some(s),
+        r.owner != Some(s) ==> release_row(r, s).owner == r.owner,
+        release_row(r, s).actors.len() == r.actors.len(),
+        forall|i: int| 0 <= i < r.actors.len() ==> release_row(r, s).actors[i] == (if r.actors[i] == s { erased_actor() } else { r.actors[i] }),
         release_row(r, s).personal_of == r.personal_of,
         release_row(r, s).permanent == r.permanent,
         release_row(r, s).deletes == r.deletes,
         release_row(r, s).active == r.active,
         r.actors.contains(s) || release_row(r, s).actors =~= r.actors,
+        names(r, s) || release_row(r, s) == r,
         forall|t: int| t != erased_actor() && t != s ==> (release_row(r, s).actors.contains(t) <==> r.actors.contains(t)),
 {
     let m = release_row(r, s).actors;
@@ -159,6 +183,10 @@ proof fn lemma_released_row(r: Row, s: int)
             assert(r.actors[i] != s);
         }
         assert(m =~= r.actors);
+    }
+    if !names(r, s) {
+        assert(m =~= r.actors);
+        assert(release_row(r, s) == r);
     }
     assert forall|t: int| t != erased_actor() && t != s implies (m.contains(t) <==> r.actors.contains(t)) by {
         if m.contains(t) {
@@ -230,8 +258,51 @@ pub proof fn theorem_other_rows_unchanged(db: Db, s: int, k: nat)
     let r = db.rows[k];
     assert(revoke_row(r, s) == r);
     lemma_released_row(r, s);
-    assert(release_row(r, s).actors =~= r.actors);
-    assert(release_row(r, s) == r);
+}
+
+/// 2a. The subject's own content is gone: a row of a delete_row table that is the subject's own
+/// is not in the cell after the erasure.
+pub proof fn theorem_own_content_deleted(db: Db, s: int, k: nat)
+    requires
+        db.rows.dom().contains(k),
+        owns(db.rows[k], s),
+        db.rows[k].deletes,
+    ensures
+        !erase(db, s).rows.dom().contains(k),
+{
+    assert(deleted(revoke_row(db.rows[k], s), s));
+}
+
+/// 2b. Bystanders: a row that is not the subject's own is kept, its active flag is unchanged,
+/// its owner is unchanged, and it differs from before only in the actor columns that held the
+/// subject, which now hold the erased actor.
+pub proof fn theorem_bystander_rows_kept(db: Db, s: int, k: nat)
+    requires
+        wf(db),
+        s != erased_actor(),
+        db.rows.dom().contains(k),
+        !owns(db.rows[k], s),
+    ensures
+        erase(db, s).rows.dom().contains(k),
+        erase(db, s).rows[k] == release_row(db.rows[k], s),
+        erase(db, s).rows[k].active == db.rows[k].active,
+        erase(db, s).rows[k].owner == db.rows[k].owner,
+        erase(db, s).rows[k].personal_of == db.rows[k].personal_of,
+        erase(db, s).rows[k].actors.len() == db.rows[k].actors.len(),
+        forall|i: int|
+            0 <= i < db.rows[k].actors.len() ==> #[trigger] erase(db, s).rows[k].actors[i] == (if db.rows[k].actors[i] == s {
+                erased_actor()
+            } else {
+                db.rows[k].actors[i]
+            }),
+{
+    let r = db.rows[k];
+    assert(revoke_row(r, s) == r);
+    assert(!deleted(r, s));
+    let d3 = mark(delete(revoke(db, s), s), s);
+    assert(d3.erased.contains(s));
+    assert(d3.rows[k] == r);
+    lemma_released_row(r, s);
 }
 
 /// 3. A permanent table keeps every row.
@@ -247,26 +318,25 @@ pub proof fn theorem_permanent_rows_kept(db: Db, s: int, k: nat)
     assert(row_wf(db.rows[k]));
 }
 
-/// 4. Release creates no active row of the erased actor, so two erased people never collide on
-/// a partial unique index of active rows.
+/// 4. Release creates no active row owned by the erased actor, so two erased people never
+/// collide on a partial unique index of active rows (those indexes are keyed by the owner).
 pub proof fn theorem_release_adds_no_active_row(db: Db, s: int, k: nat)
     requires
         s != erased_actor(),
         erase(db, s).rows.dom().contains(k),
         erase(db, s).rows[k].active,
-        erase(db, s).rows[k].actors.contains(erased_actor()),
+        erase(db, s).rows[k].owner == Some(erased_actor()),
     ensures
         db.rows[k].active,
-        db.rows[k].actors.contains(erased_actor()),
+        db.rows[k].owner == Some(erased_actor()),
 {
     let r = db.rows[k];
     let d3 = mark(delete(revoke(db, s), s), s);
     lemma_released_row(d3.rows[k], s);
-    if r.actors.contains(s) {
+    if owns(r, s) {
         assert(!revoke_row(r, s).active);
     } else {
         assert(revoke_row(r, s) == r);
-        assert(release_row(r, s).actors =~= r.actors);
     }
 }
 
@@ -295,7 +365,6 @@ proof fn lemma_erase_of_clean(e: Db, s: int)
         let r = e.rows[k];
         assert(!names(r, s));
         lemma_released_row(r, s);
-        assert(release_row(r, s).actors =~= r.actors);
     }
     assert(revoke(e, s).rows =~= e.rows);
     assert(delete(e, s).rows =~= e.rows);
@@ -337,7 +406,7 @@ pub proof fn theorem_erase_is_resumable(db: Db, s: int, n: nat)
     assert(delete(d2, s) == d2);
     assert forall|k: nat| d2.rows.dom().contains(k) implies revoke_row(d2.rows[k], s) == d2.rows[k] by {
         let r = db.rows[k];
-        if r.actors.contains(s) {
+        if owns(r, s) {
             assert(revoke_row(revoke_row(r, s), s) == revoke_row(r, s));
         }
     }
@@ -351,6 +420,28 @@ pub proof fn theorem_erase_is_resumable(db: Db, s: int, n: nat)
     if n == 4 {
         theorem_erase_is_idempotent(db, s);
     }
+}
+
+// ---------------------------------------------------------------------------------------
+// The decisions of the model, as functions the runner calls on each row of a real cell.
+// ---------------------------------------------------------------------------------------
+
+/// Whether erasure of the subject deletes the row: its table is delete_row and the row is the
+/// subject's own.
+pub fn goes_exec(deletes: bool, owned: bool) -> (r: bool)
+    ensures
+        forall|row: Row, s: int| row.deletes == deletes && (row.owner == Some(s)) == owned ==> r == deleted(row, s),
+{
+    deletes && owned
+}
+
+/// Whether erasure of the subject revokes the row (sets it inactive): it is the subject's own.
+pub fn revoked_exec(active: bool, owned: bool) -> (r: bool)
+    ensures
+        forall|row: Row, s: int| row.active == active && (row.owner == Some(s)) == owned ==> r == (row.active
+            && !revoke_row(row, s).active),
+{
+    active && owned
 }
 
 // ---------------------------------------------------------------------------------------
@@ -383,6 +474,7 @@ proof fn lemma_erase_keeps_clean(d: Db, s: int, t: int)
         lemma_released_row(d3.rows[k], s);
         if t != s {
             assert(!d3.rows[k].actors.contains(t));
+            assert(d3.rows[k].owner != Some(t));
         }
     }
 }

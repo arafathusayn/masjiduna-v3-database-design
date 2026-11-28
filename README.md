@@ -30,17 +30,18 @@ verified rules that guard it, and the tools that check both.
 VERUS_HOME=<folder that holds the verus binary> cargo run --release -p masjiduna_verify --bin verify
 ```
 
-- Verus 0.2026.11.22.1ce6a59 with `--no-cheating`: 381 verified, 0 errors. No escape hatch in
-  the 16 core files; every crate forbids unsafe code; 34 mutants of the core, every one refused.
+- Verus 0.2026.11.22.1ce6a59 with `--no-cheating`: 393 verified, 0 errors. No escape hatch in
+  the 16 core files; every crate forbids unsafe code; 39 mutants of the core, every one refused.
 - The core and the ports depend on no SQLite crate.
 - 15 statecharts equal a fresh generation from the core, and 15 of 15 validate against the W3C
   SCXML 1.0 schema.
-- On SQLite 3.54.1 (bundled with `rusqlite` 0.43.0), over 140 tables, 256 indexes and 176
-  triggers: 666 decisions with 877 conditions, every condition meeting MC/DC and RC/DC (or proven
-  unable to form the pair), from 2017 test rows; 101 unconditional triggers fired; 17 models
+- On SQLite 3.54.1 (bundled with `rusqlite` 0.43.0), over 140 tables, 256 indexes and 177
+  triggers: 668 decisions with 884 conditions, every condition meeting MC/DC and RC/DC (or proven
+  unable to form the pair), from 2032 test rows; 101 unconditional triggers fired; 18 models
   agree with the engine (among them the dictionary check in the migrator, every home-only table,
-  the erasure of one actor in every table with a backup restored and replayed, and two cells);
-  `INSERT OR REPLACE` tried on 60 tables; fixed columns tried on 26 tables; 16 lifecycles run on
+  the erasure of one actor in every table with a backup restored and replayed, the bystanders of
+  an erasure, and two cells);
+  `INSERT OR REPLACE` tried on 60 tables; fixed columns tried on 27 tables; 16 lifecycles run on
   the engine and 15 agree in all six places; no type rule or foreign key rule broken.
 
 `verification/RESULTS.md` has the details. `verification/README.md` says what each check

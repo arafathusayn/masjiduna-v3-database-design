@@ -29,6 +29,8 @@ const CATS: &[&str] = &["none", "pseudonym", "attached", "personal", "sensitive"
 const SUBJS: &[&str] = &["none", "actor", "non_actor", "any"];
 const RESIDENCIES: &[&str] = &["home_only", "local", "same_everywhere", "cell_log"];
 const ERASURES: &[&str] = &["delete_row", "release", "set_null", "keep", "tombstone", "ledger"];
+/// Index 0 is no role (NULL); the others are the dictionary's actor_role values.
+const ROLES: &[&str] = &["", "owner", "agent", "reference", "part_of"];
 
 /// What the BEFORE triggers of a table say: whether one refuses every delete, which columns one
 /// fixes (an UPDATE trigger with no WHEN), and whether one fixes every column.
@@ -112,21 +114,42 @@ pub fn read(conn: &Connection) -> Result<Dictionary, String> {
                 actor_fk: fks.iter().any(|(p, f)| p == "identity_actor" && f == c),
                 published: false,
                 public_class: false,
+                role: ROLE_NONE,
+                part_of_ok: false,
             };
             if have_c {
                 let mut st = conn
-                    .prepare(&format!("SELECT category, subject, legal_class, is_published FROM {COLUMNS} WHERE table_name = ?1 AND column_name = ?2 AND until IS NULL"))
+                    .prepare(&format!(
+                        "SELECT category, subject, legal_class, is_published, coalesce(actor_role, '') FROM {COLUMNS} WHERE table_name = ?1 AND column_name = ?2 AND until IS NULL"
+                    ))
                     .map_err(e)?;
-                let rows: Vec<(String, String, String, i64)> =
-                    st.query_map([t, c], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).map_err(e)?.collect::<Result<_, _>>().map_err(e)?;
+                let rows: Vec<(String, String, String, i64, String)> = st
+                    .query_map([t, c], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))
+                    .map_err(e)?
+                    .collect::<Result<_, _>>()
+                    .map_err(e)?;
                 col.described = rows.len() as u64;
-                if let Some((cat, subj, class, published)) = rows.first() {
-                    match (code(cat, CATS), code(subj, SUBJS)) {
-                        (Some(a), Some(b)) => {
+                if let Some((cat, subj, class, published, role)) = rows.first() {
+                    match (code(cat, CATS), code(subj, SUBJS), code(role, ROLES)) {
+                        (Some(a), Some(b), Some(r)) => {
                             col.cat = a;
                             col.subj = b;
+                            col.role = r;
                         }
                         _ => col.described = 0,
+                    }
+                    if col.role == ROLE_PART_OF {
+                        // the parent of the foreign key has an owner or a part_of column
+                        if let Some((parent, _)) = fks.iter().find(|(_, f)| f == c) {
+                            let n: i64 = conn
+                                .query_row(
+                                    &format!("SELECT count(*) FROM {COLUMNS} WHERE table_name = ?1 AND until IS NULL AND actor_role IN ('owner', 'part_of')"),
+                                    [parent],
+                                    |r| r.get(0),
+                                )
+                                .map_err(e)?;
+                            col.part_of_ok = n > 0;
+                        }
                     }
                     col.published = *published == 1;
                     col.public_class = class == "public";
