@@ -1,0 +1,43 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Runs the one verify command on every push to main and on every pull request. Every check is
+# in Rust; this file only prepares the machine. The pins are recorded in verification/README.md.
+name: verify
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Rust 1.100.0, the toolchain the Verus release names
+        run: |
+          rustup toolchain install 1.100.0 --profile minimal
+          rustup default 1.100.0
+
+      - name: xmllint
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxml2-utils
+
+      - name: Verus 0.2026.11.22.1ce6a59
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/verus.zip" https://github.com/verus-lang/verus/releases/download/release/0.2026.11.22.1ce6a59/verus-0.2026.11.22.1ce6a59-x86-linux.zip
+          echo "c955d5958877f4f907cce80aa996d4239a481984829d82e325938c7bf242b0db  $RUNNER_TEMP/verus.zip" | sha256sum -c -
+          unzip -q "$RUNNER_TEMP/verus.zip" -d "$RUNNER_TEMP"
+          echo "VERUS_HOME=$RUNNER_TEMP/verus-x86-linux" >> "$GITHUB_ENV"
+
+      - name: verify
+        run: cargo run --release -p masjiduna_verify --bin verify
+
+      - name: The run changed no committed file
+        run: |
+          git status --porcelain
+          test -z "$(git status --porcelain)"

@@ -1038,6 +1038,8 @@ One command runs every check and stops at the first failure:
 VERUS_HOME=<folder that holds the verus binary> cargo run --release -p masjiduna_verify --bin verify
 ```
 
+GitHub runs this command on every push.
+
 Verus is a tool that proves Rust code meets its specification.
 RC/DC is a test criterion that shows each condition of each rule matters.
 

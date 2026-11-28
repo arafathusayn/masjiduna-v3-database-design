@@ -13,6 +13,17 @@ step.
 The Verus release used is `0.2026.11.22.1ce6a59`. The file used here was
 `verus-0.2026.11.22.1ce6a59-arm64-macos.zip`, SHA-256
 `8efd216b6d104bfa4fe946373fe7d260ad0db613c2c71d074744f1c91eda1e4d`.
+On GitHub, `.github/workflows/verify.yml` runs the same command on every push to main and
+every pull request, with `verus-0.2026.11.22.1ce6a59-x86-linux.zip`, SHA-256
+`c955d5958877f4f907cce80aa996d4239a481984829d82e325938c7bf242b0db` (computed from the
+downloaded file; it equals the digest the release page lists), Rust 1.100.0 by `rustup`,
+`xmllint` from `libxml2-utils`, and `actions/checkout` v7.0.1 pinned to commit
+`3d3c42e5aac5ba805825da76410c181273ba90b1`. After the run, the job fails if any committed
+file changed.
+
+**Files.** The repository holds SQL, Rust and Markdown, the generated SCXML statecharts, the
+W3C schema files, and `LICENSE`. The one other file is that workflow, which only prepares the
+machine; every check is in Rust.
 
 ## Figures of the last full run
 
