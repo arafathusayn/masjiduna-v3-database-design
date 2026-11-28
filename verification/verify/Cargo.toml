@@ -1,0 +1,19 @@
+[package]
+name = "masjiduna_verify"
+version = "0.1.0"
+edition = "2021"
+description = "Runs every check of the Masjiduna design in order, and generates the SCXML statecharts from the verified core"
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "verify"
+path = "src/main.rs"
+
+[[bin]]
+name = "statecharts"
+path = "src/bin/statecharts.rs"
+
+[dependencies]
+masjiduna_core = { path = "../../core" }

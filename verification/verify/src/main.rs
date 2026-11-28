@@ -1,0 +1,504 @@
+//! One command that runs every check of the database design, in order, and stops at the first
+//! failure. Run it from the database-design folder (the one that holds `Cargo.toml`):
+//!
+//! ```text
+//! VERUS_HOME=<folder that holds the verus binary> cargo run --release -p masjiduna_verify --bin verify
+//! ```
+//!
+//! Steps:
+//! 1. Scan the core for escape hatches; check that every crate root forbids unsafe code and that
+//!    every item of the core sits inside `verus! { }`.
+//! 2. Run Verus on the core with `--no-cheating`; require 0 errors.
+//! 3. Mutation checks: each mutant changes one piece of the core and must fail to verify.
+//! 4. The dependency rule: `cargo tree` of the core and of the ports names no SQLite crate.
+//! 5. Build the whole workspace, release, with warnings as errors.
+//! 6. The statecharts: a fresh generation from the core equals the committed bytes, and
+//!    `xmllint` validates every file against the W3C SCXML 1.0 schema, offline.
+//! 7. `migrate --check adapters/sqlite/migrations`.
+//! 8. `rcdc adapters/sqlite/migrations examples/later_features.sql statecharts verification/RESULTS.md`.
+//!
+//! There is no option that skips a step.
+#![forbid(unsafe_code)]
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::thread;
+
+const PROOFS: &str = "core/src";
+const MIGRATIONS: &str = "adapters/sqlite/migrations";
+const W3C: &str = "verification/w3c-scxml";
+const MUTANTS: &str = "verification/target/mutants";
+const BUILD: &str = "verification/target/build";
+
+/// Whole words that must not occur in a proof source.
+const BANNED_WORDS: &[&str] = &[
+    "assume",
+    "admit",
+    "axiom",
+    "unsafe",
+    "uninterp",
+    "assume_specification",
+    "exec_allows_no_decreases_clause",
+    "assume_termination",
+    "rlimit",
+];
+
+/// Text that must not occur anywhere in a proof source.
+const BANNED_TEXT: &[&str] = &["verifier::external", "verus::trusted", "--no-verify", "--no-lifetime"];
+
+/// The crate roots that must hold `#![forbid(unsafe_code)]`.
+const CRATE_ROOTS: &[&str] = &[
+    "core/src/lib.rs",
+    "ports/src/lib.rs",
+    "adapters/sqlite/src/lib.rs",
+    "adapters/sqlite/src/bin/migrate.rs",
+    "verification/rcdc/src/main.rs",
+    "verification/verify/src/lib.rs",
+    "verification/verify/src/main.rs",
+    "verification/verify/src/bin/statecharts.rs",
+];
+
+/// Crates that the core and the ports must not depend on.
+const ENGINE_CRATES: &[&str] = &["rusqlite", "libsqlite3-sys"];
+
+struct Mutant {
+    name: &'static str,
+    file: &'static str,
+    from: &'static str,
+    to: &'static str,
+}
+
+const MUTANTS_LIST: &[Mutant] = &[
+    Mutant {
+        name: "coverage_find_pair_skips_outcome",
+        file: "coverage.rs",
+        from: "if differ_only_at_exec(&obs[p].conds, &obs[q].conds, i) && outcome_rel_exec(\n                pk,\n                obs[p].outcome,\n                obs[q].outcome,\n            ) {",
+        to: "if differ_only_at_exec(&obs[p].conds, &obs[q].conds, i) {",
+    },
+    Mutant {
+        name: "coverage_judge_swaps_verdicts",
+        file: "coverage.rs",
+        from: "                Verdict::Uncovered\n            } else {\n                Verdict::Infeasible",
+        to: "                Verdict::Infeasible\n            } else {\n                Verdict::Uncovered",
+    },
+    Mutant {
+        name: "coupling_drops_lo_le_hi",
+        file: "coupling.rs",
+        from: "        le(lo, hi),\n        (lo_cond as int) < conds.len(),",
+        to: "        (lo_cond as int) < conds.len(),",
+    },
+    Mutant {
+        name: "partial_unique_allows_conflict",
+        file: "partial_unique.rs",
+        from: "        if conflict_exec(&rows[i], r) {\n            return false;",
+        to: "        if conflict_exec(&rows[i], r) {\n            return true;",
+    },
+    Mutant {
+        name: "schedule_edit_changes_revision",
+        file: "schedule.rs",
+        from: "        Op::EditRevision(_, _) => s,",
+        to: "        Op::EditRevision(k, r) => if 0 <= k < s.revs.len() {\n            Sched { revs: s.revs.update(k, r), current: s.current }\n        } else {\n            s\n        },",
+    },
+    Mutant {
+        name: "additive_addable_always",
+        file: "additive.rs",
+        from: "pub open spec fn addable(c: Column) -> bool {\n    !c.primary_key && (!c.not_null || c.has_default)\n}",
+        to: "pub open spec fn addable(c: Column) -> bool {\n    true\n}",
+    },
+    Mutant {
+        name: "additive_widens_skips_members",
+        file: "additive.rs",
+        from: "    while k < old.members.len()\n",
+        to: "    while k < 0\n",
+    },
+    Mutant {
+        name: "additive_rules_kept_skips_length",
+        file: "additive.rs",
+        from: "    if old.len() != new.len() {\n        return false;\n    }\n",
+        to: "",
+    },
+    Mutant {
+        name: "ids_delete_lowers_high",
+        file: "ids.rs",
+        from: "Alloc { live: s.live.remove(id), issued: s.issued, high: s.high }",
+        to: "Alloc { live: s.live.remove(id), issued: s.issued, high: s.high - 1 }",
+    },
+    Mutant {
+        name: "revision_wins_on_mismatch",
+        file: "revision.rs",
+        from: "pub open spec fn command(stored: int, expected: int) -> (int, bool) {\n    if expected == stored {",
+        to: "pub open spec fn command(stored: int, expected: int) -> (int, bool) {\n    if expected != stored {",
+    },
+    Mutant {
+        name: "ledger_skips_checksum",
+        file: "ledger.rs",
+        from: "a.version == b.version && checksum_eq(&a.sum, &b.sum)",
+        to: "a.version == b.version",
+    },
+    Mutant {
+        name: "abac_permits_before_denies",
+        file: "abac.rs",
+        from: "{\n    let mut i: usize = 0;\n    while i < pols.len()\n",
+        to: "{\n    let mut x: usize = 0;\n    while x < pols.len()\n        invariant\n            x <= pols.len(),\n        decreases pols.len() - x,\n    {\n        if is_permit_exec(&pols[x]) && applies_exec(&pols[x], req) {\n            return Outcome { permit: true, reason: Reason::PermitPolicy, policy: Some(x) };\n        }\n        x += 1;\n    }\n    let mut i: usize = 0;\n    while i < pols.len()\n",
+    },
+    Mutant {
+        name: "abac_unknown_stops_deny",
+        file: "abac.rs",
+        from: "        forall|k: int| 0 <= k < p.conds@.len() ==> cond_value(#[trigger] p.conds@[k], req) != Tri::False",
+        to: "        forall|k: int| 0 <= k < p.conds@.len() ==> cond_value(#[trigger] p.conds@[k], req) == Tri::True",
+    },
+    Mutant {
+        name: "lifecycle_allowed_accepts_missing_pair",
+        file: "lifecycle.rs",
+        from: "to as nat) by {\n        if 0 <= k < n {\n        }\n    }\n    false\n}",
+        to: "to as nat) by {\n        if 0 <= k < n {\n        }\n    }\n    true\n}",
+    },
+    Mutant {
+        name: "lifecycle_conforms_skips_unobserved_pair",
+        file: "lifecycle.rs",
+        from: "                assert(!pair_observed(obs@, f as nat, t as nat));\n                assert(!conforms(m@, obs@));\n                return false;\n",
+        to: "",
+    },
+    Mutant {
+        name: "lifecycle_well_formed_skips_determinism",
+        file: "lifecycle.rs",
+        from: "if j != i && m.moves[j].from == mv.from && m.moves[j].event == mv.event {",
+        to: "if false {",
+    },
+    Mutant {
+        name: "lifecycle_reachable_marks_every_state",
+        file: "lifecycle.rs",
+        from: "        marks.push(false);",
+        to: "        marks.push(true);",
+    },
+];
+
+fn fail(step: &str, msg: &str) -> ! {
+    eprintln!("verify: FAILED at {step}: {msg}");
+    std::process::exit(1);
+}
+
+fn is_word_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_'
+}
+
+fn rs_files(dir: &Path) -> Result<Vec<PathBuf>, String> {
+    let mut out = Vec::new();
+    for entry in fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))? {
+        let p = entry.map_err(|e| e.to_string())?.path();
+        if p.is_dir() {
+            out.extend(rs_files(&p)?);
+        } else if p.extension().is_some_and(|x| x == "rs") {
+            out.push(p);
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
+fn step_scan() -> Result<usize, String> {
+    let files = rs_files(Path::new(PROOFS))?;
+    let mut hits = Vec::new();
+    for f in &files {
+        let text = fs::read_to_string(f).map_err(|e| format!("{}: {e}", f.display()))?;
+        for (n, line) in text.lines().enumerate() {
+            for w in line.split(|c: char| !is_word_char(c)) {
+                if BANNED_WORDS.contains(&w) {
+                    hits.push(format!("{}:{}: the word `{w}`", f.display(), n + 1));
+                }
+            }
+            for t in BANNED_TEXT {
+                if line.contains(t) {
+                    hits.push(format!("{}:{}: the text `{t}`", f.display(), n + 1));
+                }
+            }
+        }
+    }
+    for root in CRATE_ROOTS {
+        let text = fs::read_to_string(root).map_err(|e| format!("{root}: {e}"))?;
+        if !text.contains("#![forbid(unsafe_code)]") {
+            hits.push(format!("{root}: no #![forbid(unsafe_code)]"));
+        }
+    }
+    if hits.is_empty() {
+        Ok(files.len())
+    } else {
+        Err(hits.join("\n"))
+    }
+}
+
+/// Runs Verus in `dir` (a folder holding `lib.rs`) and returns (verified, errors) from its
+/// summary line, or None when there is no summary line (a syntax or type error).
+fn run_verus(verus: &Path, dir: &Path) -> Result<(Option<(u64, u64)>, String), String> {
+    let out = Command::new(verus)
+        .current_dir(dir)
+        .args(["--crate-type=lib", "lib.rs", "--no-cheating", "--triggers-mode", "silent"])
+        .output()
+        .map_err(|e| format!("cannot run {}: {e}", verus.display()))?;
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    let summary = text.lines().find_map(|l| {
+        let rest = l.trim().strip_prefix("verification results::")?;
+        let mut nums = rest.split(',').map(|part| part.split_whitespace().next().and_then(|n| n.parse::<u64>().ok()));
+        Some((nums.next()??, nums.next()??))
+    });
+    Ok((summary, text))
+}
+
+fn copy_dir(from: &Path, to: &Path) -> Result<(), String> {
+    fs::create_dir_all(to).map_err(|e| format!("{}: {e}", to.display()))?;
+    for entry in fs::read_dir(from).map_err(|e| e.to_string())? {
+        let p = entry.map_err(|e| e.to_string())?.path();
+        let dest = to.join(p.file_name().ok_or("bad file name")?);
+        if p.is_dir() {
+            copy_dir(&p, &dest)?;
+        } else {
+            fs::copy(&p, &dest).map_err(|e| format!("{}: {e}", p.display()))?;
+        }
+    }
+    Ok(())
+}
+
+fn prepare_mutant(m: &Mutant) -> Result<PathBuf, String> {
+    let dir = Path::new(MUTANTS).join(m.name).join("src");
+    copy_dir(Path::new(PROOFS), &dir)?;
+    let file = dir.join(m.file);
+    let text = fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+    let count = text.matches(m.from).count();
+    if count != 1 {
+        return Err(format!("mutant {}: the text to replace occurs {count} times in {}, not once", m.name, m.file));
+    }
+    fs::write(&file, text.replacen(m.from, m.to, 1)).map_err(|e| e.to_string())?;
+    Ok(dir)
+}
+
+fn step_mutants(verus: &Path) -> Result<usize, String> {
+    let mut dirs = Vec::new();
+    for m in MUTANTS_LIST {
+        dirs.push((m.name, prepare_mutant(m)?));
+    }
+    // Four Verus runs at a time.
+    let mut failures = Vec::new();
+    for chunk in dirs.chunks(4) {
+        let handles: Vec<_> = chunk
+            .iter()
+            .map(|(name, dir)| {
+                let (name, dir, verus) = (*name, dir.clone(), verus.to_path_buf());
+                thread::spawn(move || (name, run_verus(&verus, &dir)))
+            })
+            .collect();
+        for h in handles {
+            let (name, r) = h.join().map_err(|_| "a mutant thread panicked".to_string())?;
+            match r? {
+                (Some((_, errors)), _) if errors >= 1 => println!("  mutant {name}: refused ({errors} proof errors)"),
+                (Some((verified, _)), _) => {
+                    failures.push(format!("mutant {name} still verifies ({verified} verified, 0 errors): strengthen the theorem"))
+                }
+                (None, text) => {
+                    let tail: Vec<&str> = text.lines().rev().take(8).collect();
+                    failures.push(format!(
+                        "mutant {name}: Verus printed no results line (a syntax or type error does not count):\n{}",
+                        tail.into_iter().rev().collect::<Vec<_>>().join("\n")
+                    ))
+                }
+            }
+        }
+    }
+    if failures.is_empty() {
+        Ok(MUTANTS_LIST.len())
+    } else {
+        Err(failures.join("\n"))
+    }
+}
+
+/// Every item of a core file sits inside `verus! { }`. Outside it, a file may hold only comments,
+/// `use` lines, and in `lib.rs` the crate attributes and `pub mod` lines.
+fn step_inside_verus() -> Result<usize, String> {
+    let files = rs_files(Path::new(PROOFS))?;
+    let mut problems = Vec::new();
+    for f in &files {
+        let text = fs::read_to_string(f).map_err(|e| format!("{}: {e}", f.display()))?;
+        let mut depth: i64 = 0;
+        let mut inside = false;
+        for (n, raw) in text.lines().enumerate() {
+            let line = raw.trim();
+            if !inside {
+                if line.is_empty() || line.starts_with("//") || line.starts_with("use ") || line.starts_with("pub use ") {
+                    continue;
+                }
+                if line == "verus! {" {
+                    inside = true;
+                    depth = 1;
+                    continue;
+                }
+                let is_lib = f.file_name().is_some_and(|x| x == "lib.rs");
+                if is_lib && (line.starts_with("#![") || (line.starts_with("pub mod ") && line.ends_with(';'))) {
+                    continue;
+                }
+                problems.push(format!("{}:{}: outside verus! {{ }}: {line}", f.display(), n + 1));
+            } else {
+                let code = line.split("//").next().unwrap_or("");
+                depth += code.matches('{').count() as i64 - code.matches('}').count() as i64;
+                if depth == 0 {
+                    inside = false;
+                }
+            }
+        }
+        if inside {
+            problems.push(format!("{}: verus! {{ }} is not closed", f.display()));
+        }
+    }
+    if problems.is_empty() {
+        Ok(files.len())
+    } else {
+        Err(problems.join("\n"))
+    }
+}
+
+/// The dependency rule: neither the core nor the ports depends on an engine crate.
+fn step_dependencies() -> Result<String, String> {
+    let mut summary = Vec::new();
+    for krate in ["masjiduna_core", "masjiduna_ports"] {
+        let out = Command::new("cargo")
+            .args(["tree", "--locked", "-p", krate, "-e", "normal", "--prefix", "none", "--format", "{p}"])
+            .output()
+            .map_err(|e| format!("cannot run cargo tree: {e}"))?;
+        if !out.status.success() {
+            return Err(String::from_utf8_lossy(&out.stderr).to_string());
+        }
+        let text = String::from_utf8_lossy(&out.stdout).to_string();
+        let mut names: Vec<String> = text.lines().filter_map(|l| l.split_whitespace().next().map(str::to_string)).collect();
+        names.sort();
+        names.dedup();
+        for bad in ENGINE_CRATES {
+            if names.iter().any(|n| n == bad) {
+                return Err(format!("{krate} depends on {bad}"));
+            }
+        }
+        summary.push(format!("{krate}: {}", names.join(", ")));
+    }
+    Ok(summary.join("; "))
+}
+
+/// A fresh generation of every statechart equals the committed file, and no other file is there.
+fn step_statecharts() -> Result<usize, String> {
+    use masjiduna_core::lifecycles::Lifecycle;
+    let dir = Path::new(masjiduna_verify::STATECHARTS);
+    let mut expected = Vec::new();
+    for lc in Lifecycle::all() {
+        let name = masjiduna_verify::file_name(lc);
+        let fresh = masjiduna_verify::generate(lc)?;
+        let committed = fs::read(dir.join(&name)).map_err(|e| format!("{name}: {e}"))?;
+        if committed != fresh.as_bytes() {
+            return Err(format!("{name} differs from a fresh generation: run the statecharts program and commit the result"));
+        }
+        expected.push(name);
+    }
+    for entry in fs::read_dir(dir).map_err(|e| e.to_string())? {
+        let name = entry.map_err(|e| e.to_string())?.file_name().to_string_lossy().to_string();
+        if !expected.contains(&name) {
+            return Err(format!("statecharts/{name} is not generated from the core"));
+        }
+    }
+    Ok(expected.len())
+}
+
+/// xmllint against the W3C SCXML 1.0 schema, with no network.
+fn step_xmllint() -> Result<String, String> {
+    let mut files: Vec<String> = fs::read_dir(masjiduna_verify::STATECHARTS)
+        .map_err(|e| e.to_string())?
+        .filter_map(|e| e.ok().map(|e| e.path().to_string_lossy().to_string()))
+        .collect();
+    files.sort();
+    let out = Command::new("xmllint")
+        .env("XML_CATALOG_FILES", format!("{W3C}/catalog.xml"))
+        .args(["--nonet", "--noout", "--schema", &format!("{W3C}/scxml.xsd")])
+        .args(&files)
+        .output()
+        .map_err(|e| format!("cannot run xmllint (it must be installed): {e}"))?;
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    let valid = text.lines().filter(|l| l.ends_with(" validates")).count();
+    if !out.status.success() || valid != files.len() {
+        return Err(text);
+    }
+    Ok(format!("{valid} of {} files validate", files.len()))
+}
+
+fn run(step: &str, cmd: &mut Command) -> String {
+    let out = cmd.output().unwrap_or_else(|e| fail(step, &format!("cannot start: {e}")));
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    if !out.status.success() {
+        fail(step, &text);
+    }
+    text
+}
+
+fn main() {
+    if std::env::args().len() > 1 {
+        fail("arguments", "verify takes no arguments");
+    }
+    for p in ["Cargo.toml", MIGRATIONS, PROOFS, masjiduna_verify::STATECHARTS, W3C] {
+        if !Path::new(p).exists() {
+            fail("start", &format!("run verify from the database-design folder: `{p}` was not found"));
+        }
+    }
+    let home = std::env::var("VERUS_HOME").unwrap_or_else(|_| fail("start", "VERUS_HOME is not set: set it to the folder that holds the verus binary"));
+    let verus = PathBuf::from(home).join("verus");
+    if !verus.is_file() {
+        fail("start", &format!("no verus binary in VERUS_HOME ({})", verus.display()));
+    }
+
+    match step_scan() {
+        Ok(n) => println!("1. scan: {n} core files, no escape hatch; every crate root forbids unsafe code"),
+        Err(e) => fail("1. scan", &e),
+    }
+    match step_inside_verus() {
+        Ok(n) => println!("1. every item of the {n} core files sits inside verus! {{ }}"),
+        Err(e) => fail("1. inside verus!", &e),
+    }
+
+    match run_verus(&verus, Path::new(PROOFS)) {
+        Ok((Some((n, 0)), _)) => println!("2. Verus: {n} verified, 0 errors"),
+        Ok((_, text)) => fail("2. Verus", &text),
+        Err(e) => fail("2. Verus", &e),
+    }
+
+    println!("3. mutation checks:");
+    match step_mutants(&verus) {
+        Ok(n) => println!("   {n} mutants, every one refused"),
+        Err(e) => fail("3. mutation checks", &e),
+    }
+
+    match step_dependencies() {
+        Ok(s) => println!("4. dependencies, no SQLite crate: {s}"),
+        Err(e) => fail("4. dependencies", &e),
+    }
+
+    run(
+        "5. build",
+        Command::new("cargo").args(["build", "--release", "--locked", "--workspace"]).env("CARGO_TARGET_DIR", BUILD).env("RUSTFLAGS", "-D warnings"),
+    );
+    println!("5. build: the whole workspace, release, warnings as errors");
+
+    match step_statecharts() {
+        Ok(n) => println!("6. statecharts: {n} files equal a fresh generation from the core"),
+        Err(e) => fail("6. statecharts", &e),
+    }
+    match step_xmllint() {
+        Ok(s) => println!("6. W3C SCXML 1.0 schema (xmllint --nonet): {s}"),
+        Err(e) => fail("6. xmllint", &e),
+    }
+
+    let bin = Path::new(BUILD).join("release");
+    let out = run("7. migrate --check", Command::new(bin.join("migrate")).args(["--check", MIGRATIONS]));
+    println!("7. migrate --check {MIGRATIONS}: {}", out.trim());
+
+    let out = run(
+        "8. rcdc",
+        Command::new(bin.join("rcdc")).args([MIGRATIONS, "examples/later_features.sql", masjiduna_verify::STATECHARTS, "verification/RESULTS.md"]),
+    );
+    for line in out.lines().filter(|l| l.starts_with("- ") || l.starts_with("| Condition") || l.starts_with("models:")) {
+        println!("8. rcdc: {line}");
+    }
+    println!("verify: PASS");
+}

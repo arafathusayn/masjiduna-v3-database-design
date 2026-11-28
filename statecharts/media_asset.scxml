@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Generated from core/src/lifecycles.rs by the statecharts program. Do not edit by hand. -->
+<!-- Governs media_asset.state. Moves: states from spec; moves proposal. -->
+<scxml xmlns="http://www.w3.org/2005/07/scxml" version="1.0" initial="pending">
+  <state id="pending">
+    <transition event="start" target="processing"/>
+    <transition event="expire" target="failed"/>
+  </state>
+  <state id="processing">
+    <transition event="finish" target="ready"/>
+    <transition event="fail" target="failed"/>
+  </state>
+  <final id="ready"/>
+  <final id="failed"/>
+</scxml>

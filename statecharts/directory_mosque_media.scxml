@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Generated from core/src/lifecycles.rs by the statecharts program. Do not edit by hand. -->
+<!-- Governs directory_mosque_media.status. Moves: proposal. -->
+<scxml xmlns="http://www.w3.org/2005/07/scxml" version="1.0" initial="draft">
+  <state id="draft">
+    <transition event="publish" target="published"/>
+    <transition event="remove" target="removed"/>
+  </state>
+  <state id="published">
+    <transition event="remove" target="removed"/>
+  </state>
+  <final id="removed"/>
+</scxml>

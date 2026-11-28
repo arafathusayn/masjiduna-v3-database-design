@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Generated from core/src/lifecycles.rs by the statecharts program. Do not edit by hand. -->
+<!-- Governs mcp_input_request.status. Moves: MCP elicitation actions; expire proposal. -->
+<scxml xmlns="http://www.w3.org/2005/07/scxml" version="1.0" initial="pending">
+  <state id="pending">
+    <transition event="accept" target="accepted"/>
+    <transition event="decline" target="declined"/>
+    <transition event="cancel" target="cancelled"/>
+    <transition event="expire" target="expired"/>
+  </state>
+  <final id="accepted"/>
+  <final id="declined"/>
+  <final id="cancelled"/>
+  <final id="expired"/>
+</scxml>

@@ -1,0 +1,11 @@
+[package]
+name = "masjiduna_ports"
+version = "0.1.0"
+edition = "2021"
+description = "The ports of the Masjiduna design: traits for what the verified core needs from outside, and the migration flow written once against them. No I/O."
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+masjiduna_core = { path = "../core" }

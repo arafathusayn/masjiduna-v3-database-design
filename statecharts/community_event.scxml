@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Generated from core/src/lifecycles.rs by the statecharts program. Do not edit by hand. -->
+<!-- Governs community_event.status. Moves: proposal. -->
+<scxml xmlns="http://www.w3.org/2005/07/scxml" version="1.0" initial="published">
+  <state id="published">
+    <transition event="cancel" target="cancelled"/>
+    <transition event="remove" target="removed"/>
+  </state>
+  <state id="cancelled">
+    <transition event="remove" target="removed"/>
+  </state>
+  <final id="removed"/>
+</scxml>

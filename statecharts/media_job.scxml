@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Generated from core/src/lifecycles.rs by the statecharts program. Do not edit by hand. -->
+<!-- Governs media_job.status. Moves: proposal. -->
+<scxml xmlns="http://www.w3.org/2005/07/scxml" version="1.0" initial="queued">
+  <state id="queued">
+    <transition event="lease" target="leased"/>
+  </state>
+  <state id="leased">
+    <transition event="finish" target="done"/>
+    <transition event="release" target="queued"/>
+    <transition event="fail" target="failed"/>
+  </state>
+  <final id="done"/>
+  <final id="failed"/>
+</scxml>

@@ -1,0 +1,15 @@
+[package]
+name = "masjiduna_rcdc"
+version = "0.1.0"
+edition = "2021"
+description = "Runs every decision of the Masjiduna schema against a real SQLite engine and asks the verified judge for the RC/DC verdict"
+
+[[bin]]
+name = "rcdc"
+path = "src/main.rs"
+
+[dependencies]
+masjiduna_core = { path = "../../core" }
+masjiduna_ports = { path = "../../ports" }
+rusqlite = { workspace = true }
+masjiduna_sqlite = { path = "../../adapters/sqlite" }

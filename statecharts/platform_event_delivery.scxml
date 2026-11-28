@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Generated from core/src/lifecycles.rs by the statecharts program. Do not edit by hand. -->
+<!-- Governs platform_event_delivery.status. Moves: spec. -->
+<scxml xmlns="http://www.w3.org/2005/07/scxml" version="1.0" initial="pending">
+  <state id="pending">
+    <transition event="lease" target="leased"/>
+  </state>
+  <state id="leased">
+    <transition event="deliver" target="done"/>
+    <transition event="retry" target="pending"/>
+    <transition event="dead_letter" target="dead"/>
+  </state>
+  <final id="done"/>
+  <state id="dead">
+    <transition event="repeat" target="pending"/>
+  </state>
+</scxml>

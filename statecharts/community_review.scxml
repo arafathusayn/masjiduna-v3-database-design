@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Generated from core/src/lifecycles.rs by the statecharts program. Do not edit by hand. -->
+<!-- Governs community_review.status. Moves: approve and edit from spec; reject and remove proposal. -->
+<scxml xmlns="http://www.w3.org/2005/07/scxml" version="1.0" initial="pending">
+  <state id="pending">
+    <transition event="approve" target="published"/>
+    <transition event="reject" target="rejected"/>
+    <transition event="remove" target="removed"/>
+  </state>
+  <state id="published">
+    <transition event="edit" target="pending"/>
+    <transition event="remove" target="removed"/>
+  </state>
+  <final id="rejected"/>
+  <final id="removed"/>
+</scxml>

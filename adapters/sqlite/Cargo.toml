@@ -1,0 +1,18 @@
+[package]
+name = "masjiduna_sqlite"
+version = "0.1.0"
+edition = "2021"
+description = "The SQLite adapter: the only crate that names rusqlite or SQL. Migrations, the allow-list, the schema reader, the loaders, the connection opener and the migrate binary."
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "migrate"
+path = "src/bin/migrate.rs"
+
+[dependencies]
+masjiduna_core = { path = "../../core" }
+masjiduna_ports = { path = "../../ports" }
+rusqlite = { workspace = true }
+sha2 = { workspace = true }

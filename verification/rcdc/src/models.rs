@@ -1,0 +1,779 @@
+//! Compares the verified models with the engine.
+//!
+//! Each test runs many statements on SQLite. Before each statement it asks a function that
+//! Verus verified what the engine should do, and it fails on the first disagreement.
+//! Foreign keys are off in these tests, so a row does not need its parent rows. No rule tested
+//! here depends on a foreign key.
+use crate::fixtures;
+use masjiduna_sqlite::sqltext::{self, K};
+use masjiduna_sqlite::run::{gate_on_scratch, migrate_files, new_file, MigrationFile, Refusal};
+use masjiduna_core::ids::next_auto_exec;
+use masjiduna_core::partial_unique::{insert_allowed, update_allowed, Row};
+use masjiduna_core::revision::command_exec;
+use masjiduna_core::schedule::{belongs_exec, latest_exec, Rev};
+use rusqlite::Connection;
+
+pub struct ModelResult {
+    pub name: &'static str,
+    pub objects: &'static str,
+    pub result: Result<usize, String>,
+}
+
+/// A small fixed pseudo-random sequence, so every run does the same statements.
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self, bound: u64) -> u64 {
+        self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (self.0 >> 33) % bound
+    }
+}
+
+fn err_text(r: Result<(), rusqlite::Error>) -> Result<(), String> {
+    r.map_err(|e| e.to_string())
+}
+
+fn uuid(n: u64) -> String {
+    format!("'{n:036}'")
+}
+
+// ---------------------------------------------------------------------------------------
+// Triggers that have no WHEN.
+// ---------------------------------------------------------------------------------------
+pub fn unconditional_triggers(conn: &Connection, list: &[(String, String, String)]) -> Vec<(String, Result<(), String>)> {
+    list.iter().map(|(name, table, sql)| (name.clone(), fire(conn, table, sql))).collect()
+}
+
+fn fire(conn: &Connection, table: &str, sql: &str) -> Result<(), String> {
+    let toks = sqltext::lex(sql)?;
+    let message = toks
+        .iter()
+        .find(|t| t.k == K::Str)
+        .map(|t| t.text.trim_matches('\'').to_string())
+        .ok_or("the trigger raises no message")?;
+    let is_delete = toks.iter().any(|t| sqltext::is_word(t, "DELETE"));
+    let is_update = toks.iter().any(|t| sqltext::is_word(t, "UPDATE"));
+    let template = fixtures::template(table).ok_or_else(|| format!("no template row for {table}"))?;
+    let row = fixtures::pairs(&fixtures::expand(template), ";")?;
+    let names: Vec<&str> = row.iter().map(|(c, _)| c.as_str()).collect();
+    let vals: Vec<&str> = row.iter().map(|(_, v)| v.as_str()).collect();
+    err_text(conn.execute_batch("SAVEPOINT trig"))?;
+    let result = (|| -> Result<(), String> {
+        for s in fixtures::setup(table) {
+            let mut one = s.to_string();
+            for (c, v) in &row {
+                one = one.replace(&format!("{{{c}}}"), v);
+            }
+            err_text(conn.execute_batch(&one)).map_err(|e| format!("setup: {e}"))?;
+        }
+        err_text(conn.execute_batch(&format!("INSERT INTO {table} ({}) VALUES ({})", names.join(", "), vals.join(", "))))
+            .map_err(|e| format!("could not insert the test row: {e}"))?;
+        let stmt = if is_delete {
+            format!("DELETE FROM {table}")
+        } else if is_update {
+            // `BEFORE UPDATE OF a, b` fires only for a listed column, so update the first one.
+            let of = toks.windows(2).position(|w| sqltext::is_word(&w[0], "UPDATE") && sqltext::is_word(&w[1], "OF"));
+            let col = match of {
+                Some(i) => toks.get(i + 2).map(|t| t.text.clone()).ok_or("UPDATE OF lists no column")?,
+                None => names[names.len() - 1].to_string(),
+            };
+            format!("UPDATE {table} SET {col} = {col}")
+        } else {
+            return Err("the trigger is neither for DELETE nor for UPDATE".to_string());
+        };
+        match conn.execute_batch(&stmt) {
+            Ok(()) => Err(format!("the engine ran `{stmt}`")),
+            Err(e) if e.to_string() == message => Ok(()),
+            Err(e) => Err(format!("refused with another message: {e}")),
+        }
+    })();
+    err_text(conn.execute_batch("ROLLBACK TO trig; RELEASE trig"))?;
+    result
+}
+
+// ---------------------------------------------------------------------------------------
+// Partial unique indexes.
+// ---------------------------------------------------------------------------------------
+struct IndexCase {
+    name: &'static str,
+    objects: &'static str,
+    table: &'static str,
+    pk: &'static str,
+    /// The primary-key literal of row `uid`.
+    key: fn(u64) -> String,
+    /// `column = value` pairs for a row with this key and membership.
+    cols: fn(u64, u64, bool) -> Vec<(&'static str, String)>,
+    /// The row as each index of the case sees it.
+    project: fn(u64, u64, bool) -> Vec<Row>,
+    deletable: bool,
+    /// When set, an UPDATE may change only these columns: the row keeps its keys and only its
+    /// membership changes. Other columns are fixed by a trigger.
+    update_only: Option<&'static [&'static str]>,
+    /// A lifecycle governs the membership: a new row starts as a member (the initial state),
+    /// and a row that left can never come back (every other state is final).
+    starts_member: bool,
+}
+
+fn opt<T: ToString>(present: bool, v: T) -> String {
+    if present {
+        v.to_string()
+    } else {
+        "NULL".to_string()
+    }
+}
+
+fn index_cases() -> Vec<IndexCase> {
+    let one = |k1, k2, member| vec![Row { k1, k2, member }];
+    vec![
+        IndexCase {
+            name: "one active grant",
+            objects: "stewardship_grant_one_active_uq, stewardship_grant_no_delete",
+            table: "stewardship_grant",
+            pk: "id",
+            key: uuid,
+            cols: |a, m, active| vec![("actor_id", format!("'actor-{a}'")), ("mosque_id", m.to_string()), ("revoked_at", opt(!active, 5))],
+            project: one,
+            deletable: false,
+            update_only: None,
+            starts_member: false,
+        },
+        IndexCase {
+            name: "one pending request",
+            objects: "stewardship_request_one_pending_uq, stewardship_request_status_start, stewardship_request_status_move",
+            table: "stewardship_request",
+            pk: "id",
+            key: uuid,
+            cols: |a, m, pending| {
+                vec![
+                    ("actor_id", format!("'actor-{a}'")),
+                    ("mosque_id", m.to_string()),
+                    ("status", if pending { "'pending'" } else { "'approved'" }.to_string()),
+                    ("reason", "'r'".to_string()),
+                    ("created_at", "1000".to_string()),
+                    ("updated_at", "1000".to_string()),
+                ]
+            },
+            project: one,
+            deletable: true,
+            update_only: None,
+            starts_member: true,
+        },
+        IndexCase {
+            name: "one canonical slug",
+            objects: "directory_mosque_slug_one_canonical_uq",
+            table: "directory_mosque_slug",
+            pk: "slug",
+            key: |n| format!("'slug-{n}'"),
+            cols: |m, _, canonical| vec![("mosque_id", m.to_string()), ("is_canonical", (canonical as i64).to_string()), ("created_at", "1000".to_string())],
+            project: |m, _, canonical| vec![Row { k1: m, k2: 0, member: canonical }],
+            deletable: true,
+            update_only: None,
+            starts_member: false,
+        },
+        IndexCase {
+            name: "one program for each Hijri year",
+            objects: "season_program_known_year_uq, season_program_unknown_year_uq",
+            table: "season_program",
+            pk: "id",
+            key: uuid,
+            cols: |m, y, known| {
+                vec![
+                    ("mosque_id", m.to_string()),
+                    ("kind", "'ramadan'".to_string()),
+                    ("hijri_year", opt(known, 1440 + y)),
+                    ("created_at", "1000".to_string()),
+                    ("updated_at", "1000".to_string()),
+                ]
+            },
+            project: |m, y, known| vec![Row { k1: m, k2: y, member: known }, Row { k1: m, k2: 0, member: !known }],
+            deletable: true,
+            update_only: None,
+            starts_member: false,
+        },
+        IndexCase {
+            name: "one season for each country",
+            objects: "season_season_country_uq, season_season_default_uq",
+            table: "season_season",
+            pk: "id",
+            key: uuid,
+            cols: |y, c, has_country| {
+                vec![
+                    ("kind", "'ramadan'".to_string()),
+                    ("hijri_year", (1440 + y).to_string()),
+                    ("country_code", opt(has_country, if c == 1 { "'BD'" } else { "'MY'" })),
+                    ("created_at", "1000".to_string()),
+                    ("updated_at", "1000".to_string()),
+                ]
+            },
+            project: |y, c, has_country| vec![Row { k1: y, k2: c, member: has_country }, Row { k1: y, k2: 0, member: !has_country }],
+            deletable: true,
+            update_only: None,
+            starts_member: false,
+        },
+        IndexCase {
+            name: "one change for each activation key",
+            objects: "platform_public_change_activation_key_uq",
+            table: "platform_public_change",
+            pk: "seq",
+            key: |n| n.to_string(),
+            cols: |a, b, has_key| {
+                vec![
+                    ("epoch", "'e1'".to_string()),
+                    ("resource_type", "'mosque'".to_string()),
+                    ("resource_id", "'1'".to_string()),
+                    ("public_revision", "1".to_string()),
+                    ("operation", "'upsert'".to_string()),
+                    ("activation_key", opt(has_key, format!("'key-{a}-{b}'"))),
+                    ("created_at", "1000".to_string()),
+                ]
+            },
+            project: one,
+            deletable: true,
+            update_only: None,
+            starts_member: false,
+        },
+        IndexCase {
+            name: "one active value of a subject attribute",
+            objects: "access_subject_attribute_one_active_uq, access_subject_attribute_no_delete, access_subject_attribute_fixed",
+            table: "access_subject_attribute",
+            pk: "id",
+            key: |n| n.to_string(),
+            cols: |a, v, active| {
+                vec![
+                    ("actor_id", format!("'actor-{a}'")),
+                    ("attribute", "'suspended'".to_string()),
+                    ("value", v.to_string()),
+                    ("granted_at", "1000".to_string()),
+                    ("reason", "'r'".to_string()),
+                    ("revoked_at", opt(!active, 2000)),
+                    ("revoked_by", opt(!active, "'actor-9'")),
+                ]
+            },
+            project: one,
+            deletable: false,
+            update_only: Some(&["revoked_at", "revoked_by"]),
+            starts_member: false,
+        },
+        IndexCase {
+            name: "one active MCP grant",
+            objects: "mcp_grant_one_active_uq, mcp_grant_no_delete, mcp_grant_fixed",
+            table: "mcp_grant",
+            pk: "id",
+            key: uuid,
+            cols: |c, a, active| {
+                vec![
+                    ("client", c.to_string()),
+                    ("actor_id", format!("'actor-{a}'")),
+                    ("resource", "'https://mcp.example/mcp'".to_string()),
+                    ("granted_at", "1000".to_string()),
+                    ("revoked_at", opt(!active, 2000)),
+                ]
+            },
+            project: one,
+            deletable: false,
+            update_only: Some(&["revoked_at"]),
+            starts_member: false,
+        },
+    ]
+}
+
+fn run_index_case(schema: &str, case: &IndexCase) -> Result<usize, String> {
+    let conn = crate::build(schema, None)?;
+    let mut rng = Rng(0x5eed_0001);
+    // The live rows: their key, and one model list for each index of the case.
+    let mut uids: Vec<u64> = Vec::new();
+    let mut keys: Vec<(u64, u64)> = Vec::new();
+    let mut members: Vec<bool> = Vec::new();
+    let indexes = (case.project)(1, 1, true).len();
+    let mut model: Vec<Vec<Row>> = vec![Vec::new(); indexes];
+    let mut next_uid = 1u64;
+    let mut compared = 0usize;
+    let refused = |r: Result<(), rusqlite::Error>| -> Result<bool, String> {
+        match r {
+            Ok(()) => Ok(false),
+            Err(e) if e.to_string().starts_with("UNIQUE constraint failed") => Ok(true),
+            Err(e) => Err(format!("unexpected engine error: {e}")),
+        }
+    };
+    for step in 0..600 {
+        let (k1, k2, drawn) = (1 + rng.next(2), 1 + rng.next(2), rng.next(2) == 0);
+        let choice = rng.next(10);
+        let inserting = uids.is_empty() || choice < 5;
+        let at_pick = if uids.is_empty() { 0 } else { rng.next(uids.len() as u64) as usize };
+        // The lifecycle decides which membership a statement may ask for.
+        let member = match (case.starts_member, inserting) {
+            (false, _) => drawn,
+            (true, true) => true,
+            (true, false) => drawn && members[at_pick],
+        };
+        let rows = (case.project)(k1, k2, member);
+        let cols = (case.cols)(k1, k2, member);
+        if inserting {
+            let predicted = (0..indexes).all(|i| insert_allowed(&model[i], &rows[i]));
+            let names: Vec<&str> = cols.iter().map(|(c, _)| *c).collect();
+            let vals: Vec<&str> = cols.iter().map(|(_, v)| v.as_str()).collect();
+            let sql = format!("INSERT INTO {} ({}, {}) VALUES ({}, {})", case.table, case.pk, names.join(", "), (case.key)(next_uid), vals.join(", "));
+            let ok = !refused(conn.execute_batch(&sql))?;
+            if ok != predicted {
+                return Err(format!("step {step}: model says insert allowed = {predicted}, engine says {ok}: {sql}"));
+            }
+            if ok {
+                uids.push(next_uid);
+                keys.push((k1, k2));
+                members.push(member);
+                for i in 0..indexes {
+                    model[i].push(rows[i]);
+                }
+            }
+            next_uid += 1;
+        } else if choice < 9 {
+            let at = at_pick;
+            // With update_only, the row keeps its keys: only the membership changes.
+            let (rows, cols) = match case.update_only {
+                None => (rows, cols),
+                Some(allowed) => {
+                    let (o1, o2) = keys[at];
+                    let r = (case.project)(o1, o2, member);
+                    let c: Vec<(&'static str, String)> = (case.cols)(o1, o2, member).into_iter().filter(|(c, _)| allowed.contains(c)).collect();
+                    (r, c)
+                }
+            };
+            let predicted = (0..indexes).all(|i| update_allowed(&model[i], at, &rows[i]));
+            let sets: Vec<String> = cols.iter().map(|(c, v)| format!("{c} = {v}")).collect();
+            let sql = format!("UPDATE {} SET {} WHERE {} = {}", case.table, sets.join(", "), case.pk, (case.key)(uids[at]));
+            let ok = !refused(conn.execute_batch(&sql))?;
+            if ok != predicted {
+                return Err(format!("step {step}: model says update allowed = {predicted}, engine says {ok}: {sql}"));
+            }
+            if ok {
+                if case.update_only.is_none() {
+                    keys[at] = (k1, k2);
+                }
+                members[at] = member;
+                for i in 0..indexes {
+                    model[i][at] = rows[i];
+                }
+            }
+        } else {
+            let at = at_pick;
+            let sql = format!("DELETE FROM {} WHERE {} = {}", case.table, case.pk, (case.key)(uids[at]));
+            match (conn.execute_batch(&sql), case.deletable) {
+                (Ok(()), true) => {
+                    uids.remove(at);
+                    keys.remove(at);
+                    members.remove(at);
+                    for m in model.iter_mut() {
+                        m.remove(at);
+                    }
+                }
+                (Err(e), false) if e.to_string().contains("never deleted") => {}
+                (r, _) => return Err(format!("step {step}: unexpected result of {sql}: {:?}", r.err().map(|e| e.to_string()))),
+            }
+        }
+        compared += 1;
+    }
+    let count: i64 = conn.query_row(&format!("SELECT count(*) FROM {}", case.table), [], |r| r.get(0)).map_err(|e| e.to_string())?;
+    if count as usize != uids.len() {
+        return Err(format!("the engine holds {count} rows and the model {}", uids.len()));
+    }
+    Ok(compared)
+}
+
+// ---------------------------------------------------------------------------------------
+// Schedule history.
+// ---------------------------------------------------------------------------------------
+fn run_schedule(schema: &str) -> Result<usize, String> {
+    let conn = crate::build(schema, None)?;
+    let mut rng = Rng(0x5eed_0002);
+    let mut revs: Vec<Rev> = Vec::new();
+    let mut present = [false, false, false];
+    let mut asked: Vec<(u64, usize, usize)> = Vec::new();
+    let mut compared = 0usize;
+    let trigger_refused = |r: Result<(), rusqlite::Error>, text: &str| -> Result<bool, String> {
+        match r {
+            Ok(()) => Ok(false),
+            Err(e) if e.to_string().contains(text) => Ok(true),
+            Err(e) => Err(format!("unexpected engine error: {e}")),
+        }
+    };
+    let belongs_msg = "current_revision_id must be a revision of this slot";
+    for step in 0..800 {
+        let slot = 1 + rng.next(3);
+        let pick = rng.next(revs.len() as u64 + 3) as usize;
+        match rng.next(7) {
+            0 | 1 => {
+                let t = 1000 + step as u64;
+                err_text(conn.execute_batch(&format!("INSERT INTO schedule_revision (slot_id, recorded_at) VALUES ({}, {t})", uuid(slot))))?;
+                revs.push(Rev { slot, recorded_at: Some(t) });
+                if conn.last_insert_rowid() as usize != revs.len() {
+                    return Err(format!("step {step}: revision id {} but the model expects {}", conn.last_insert_rowid(), revs.len()));
+                }
+            }
+            2 if !present[slot as usize - 1] => {
+                let predicted = belongs_exec(&revs, slot, pick);
+                let sql = format!(
+                    "INSERT INTO schedule_slot (id, mosque_id, effective_date, current_revision_id, created_at, updated_at) VALUES ({}, {slot}, '2026-03-10', {pick}, 1000, 1000)",
+                    uuid(slot)
+                );
+                let ok = !trigger_refused(conn.execute_batch(&sql), belongs_msg)?;
+                if ok != predicted {
+                    return Err(format!("step {step}: model says slot insert allowed = {predicted}, engine says {ok}"));
+                }
+                present[slot as usize - 1] = ok;
+            }
+            2 | 3 if present[slot as usize - 1] => {
+                let predicted = belongs_exec(&revs, slot, pick);
+                let sql = format!("UPDATE schedule_slot SET current_revision_id = {pick} WHERE id = {}", uuid(slot));
+                let ok = !trigger_refused(conn.execute_batch(&sql), belongs_msg)?;
+                if ok != predicted {
+                    return Err(format!("step {step}: model says pointer change allowed = {predicted}, engine says {ok}"));
+                }
+            }
+            4 if !revs.is_empty() => {
+                let id = 1 + rng.next(revs.len() as u64);
+                if !trigger_refused(conn.execute_batch(&format!("UPDATE schedule_revision SET reason = 'edited' WHERE id = {id}")), "permanent")? {
+                    return Err(format!("step {step}: the engine edited revision {id}"));
+                }
+            }
+            5 if !revs.is_empty() => {
+                let id = 1 + rng.next(revs.len() as u64);
+                if !trigger_refused(conn.execute_batch(&format!("DELETE FROM schedule_revision WHERE id = {id}")), "permanent")? {
+                    return Err(format!("step {step}: the engine deleted revision {id}"));
+                }
+            }
+            _ => {
+                let upto = rng.next(revs.len() as u64 + 1) as usize;
+                let predicted = latest_exec(&revs, slot, upto);
+                let sql = format!("SELECT coalesce(max(id), 0) FROM schedule_revision WHERE slot_id = {} AND id <= {upto}", uuid(slot));
+                let got: i64 = conn.query_row(&sql, [], |r| r.get(0)).map_err(|e| e.to_string())?;
+                if got as usize != predicted {
+                    return Err(format!("step {step}: history answer {got}, model says {predicted}"));
+                }
+                asked.push((slot, upto, predicted));
+            }
+        }
+        compared += 1;
+    }
+    // Every history question asked earlier still has the same answer.
+    for (slot, upto, answer) in &asked {
+        let sql = format!("SELECT coalesce(max(id), 0) FROM schedule_revision WHERE slot_id = {} AND id <= {upto}", uuid(*slot));
+        let got: i64 = conn.query_row(&sql, [], |r| r.get(0)).map_err(|e| e.to_string())?;
+        if got as usize != *answer || latest_exec(&revs, *slot, *upto) != *answer {
+            return Err(format!("a history answer changed: slot {slot}, up to {upto}, was {answer}, now {got}"));
+        }
+        compared += 1;
+    }
+    // Every slot points to one of its own revisions.
+    let bad: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM schedule_slot s WHERE (SELECT slot_id FROM schedule_revision r WHERE r.id = s.current_revision_id) IS NOT s.id",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    if bad != 0 {
+        return Err(format!("{bad} slots point to a revision of another slot"));
+    }
+    Ok(compared)
+}
+
+// ---------------------------------------------------------------------------------------
+// Identifiers.
+// ---------------------------------------------------------------------------------------
+fn run_ids(schema: &str) -> Result<usize, String> {
+    let conn = crate::build(schema, None)?;
+    let mut rng = Rng(0x5eed_0003);
+    let mut high: u64 = 0;
+    let mut live: Vec<u64> = Vec::new();
+    let mut issued: Vec<u64> = Vec::new();
+    let mut compared = 0usize;
+    let cols = "epoch, resource_type, resource_id, public_revision, operation, created_at";
+    let vals = "'e1', 'mosque', '1', 1, 'upsert', 1000";
+    for step in 0..600 {
+        match rng.next(5) {
+            0 | 1 | 2 => {
+                let predicted = next_auto_exec(high);
+                err_text(conn.execute_batch(&format!("INSERT INTO platform_public_change ({cols}) VALUES ({vals})")))?;
+                let got = conn.last_insert_rowid() as u64;
+                if got != predicted {
+                    return Err(format!("step {step}: the engine gave id {got}, the model says {predicted}"));
+                }
+                if issued.contains(&got) {
+                    return Err(format!("step {step}: id {got} was given out twice"));
+                }
+                high = got;
+                live.push(got);
+                issued.push(got);
+            }
+            3 => {
+                let id = 1 + rng.next(high + 5);
+                if !live.contains(&id) {
+                    err_text(conn.execute_batch(&format!("INSERT INTO platform_public_change (seq, {cols}) VALUES ({id}, {vals})")))?;
+                    live.push(id);
+                    issued.push(id);
+                    if id > high {
+                        high = id;
+                    }
+                }
+            }
+            _ if !live.is_empty() => {
+                // Delete the newest row half of the time: that is the case a plain key gets wrong.
+                let at = if rng.next(2) == 0 { live.iter().position(|x| *x == *live.iter().max().unwrap_or(&0)).unwrap_or(0) } else { rng.next(live.len() as u64) as usize };
+                err_text(conn.execute_batch(&format!("DELETE FROM platform_public_change WHERE seq = {}", live[at])))?;
+                live.remove(at);
+            }
+            _ => {}
+        }
+        compared += 1;
+    }
+    // The contrast: a plain INTEGER PRIMARY KEY gives a deleted identifier out again.
+    err_text(conn.execute_batch(
+        "INSERT INTO community_follow (actor_id, mosque_id, created_at) VALUES ('a', 1, 1000), ('a', 2, 1000);
+         DELETE FROM community_follow WHERE id = 2;
+         INSERT INTO community_follow (actor_id, mosque_id, created_at) VALUES ('a', 3, 1000);",
+    ))?;
+    if conn.last_insert_rowid() != 2 {
+        return Err(format!("expected the plain key to reuse id 2, got {}", conn.last_insert_rowid()));
+    }
+    Ok(compared + 1)
+}
+
+// ---------------------------------------------------------------------------------------
+// Aggregate revision.
+// ---------------------------------------------------------------------------------------
+fn run_revision(schema: &str) -> Result<usize, String> {
+    let conn = crate::build(schema, None)?;
+    let mut rng = Rng(0x5eed_0004);
+    err_text(conn.execute_batch(
+        "INSERT INTO directory_mosque (id, name, country_code, timezone, content_updated_at, created_at, updated_at) VALUES (1, 'M', 'BD', 'Asia/Dhaka', 1000, 1000, 1000)",
+    ))?;
+    let mut stored: u64 = 1;
+    for step in 0..500 {
+        let expected = stored + rng.next(3) - 1;
+        let (next, wins) = command_exec(stored, expected);
+        let changed = conn
+            .execute("UPDATE directory_mosque SET revision = revision + 1 WHERE id = 1 AND revision = ?1", [expected as i64])
+            .map_err(|e| e.to_string())?;
+        let now: i64 = conn.query_row("SELECT revision FROM directory_mosque WHERE id = 1", [], |r| r.get(0)).map_err(|e| e.to_string())?;
+        if (changed == 1) != wins || now as u64 != next {
+            return Err(format!("step {step}: expected revision {expected}: engine changed {changed} row and holds {now}; the model says win = {wins}, revision {next}"));
+        }
+        stored = next;
+    }
+    Ok(500)
+}
+
+// ---------------------------------------------------------------------------------------
+// Migrations, through the migrator.
+// ---------------------------------------------------------------------------------------
+
+/// Where a case must land. A case that lands anywhere else fails the run.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Expect {
+    Accepted,
+    AllowList,
+    Gate,
+    Ledger,
+    /// A refusal that is none of the three: never an expected result.
+    Other,
+}
+
+fn landed(r: &Result<Vec<u64>, Refusal>) -> Expect {
+    match r {
+        Ok(_) => Expect::Accepted,
+        Err(e) if e.0.contains("refused by the allow-list") => Expect::AllowList,
+        Err(e) if e.0.contains("the verified gate refused") => Expect::Gate,
+        Err(e) if e.0.contains("the migration files and the ledger disagree") => Expect::Ledger,
+        Err(_) => Expect::Other,
+    }
+}
+
+fn base_files(dir: &str) -> Result<Vec<MigrationFile>, String> {
+    crate::files(dir, None)
+}
+
+/// Runs the migrations of `dir` and then `sql` as the next version, on a fresh database.
+fn through_migrator(dir: &str, sql: &str) -> Result<Result<Vec<u64>, Refusal>, String> {
+    let mut files = base_files(dir)?;
+    files.push(new_file(files.len() as u64 + 1, "case", sql));
+    let mut conn = masjiduna_sqlite::connection::open_memory()?;
+    Ok(migrate_files(&mut conn, &files))
+}
+
+/// A database with the migrations of `dir` applied, and `extra` as one more version if given.
+fn migrated(dir: &str, extra: Option<&str>) -> Result<Connection, String> {
+    let mut files = base_files(dir)?;
+    if let Some(x) = extra {
+        files.push(new_file(files.len() as u64 + 1, "setup", x));
+    }
+    let mut conn = masjiduna_sqlite::connection::open_memory()?;
+    migrate_files(&mut conn, &files).map_err(|e| e.0)?;
+    Ok(conn)
+}
+
+/// The same table with one more NOT NULL column without a default, by a table rebuild.
+fn rebuild_with_required_column(conn: &Connection, table: &str) -> Result<String, String> {
+    let sql: String = conn
+        .query_row("SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = ?1", [table], |r| r.get(0))
+        .map_err(|e| e.to_string())?;
+    // The new column goes after the last column, before the first table constraint.
+    let at = sql.find("CONSTRAINT").ok_or("the table has no named constraint")?;
+    let rebuilt = format!("{}required_extra TEXT NOT NULL,\n  {}", &sql[..at], &sql[at..]).replacen(table, &format!("{table}_rebuilt"), 1);
+    Ok(format!("{rebuilt}; DROP TABLE {table}; ALTER TABLE {table}_rebuilt RENAME TO {table};"))
+}
+
+fn run_migrations(dir: &str, later: &str) -> Result<usize, String> {
+    let later_text = std::fs::read_to_string(later).map_err(|e| format!("{later}: {e}"))?;
+    let widen = "ALTER TABLE platform_locale DROP CONSTRAINT platform_locale_direction_closed; \
+                 ALTER TABLE platform_locale ADD CONSTRAINT platform_locale_direction_closed CHECK (direction IN ('ltr', 'rtl', 'ttb'));";
+    let mut compared = 0usize;
+
+    // Through the whole migrator: allow-list, gate on a scratch copy, real run, gate, ledger.
+    let cases: Vec<(&str, String, Expect)> = vec![
+        ("the example file as the next version", later_text.clone(), Expect::Accepted),
+        ("a nullable new column", "ALTER TABLE directory_mosque ADD COLUMN accessibility_note TEXT;".into(), Expect::Accepted),
+        ("a new table", "CREATE TABLE community_poll (id INTEGER PRIMARY KEY, mosque_id INTEGER NOT NULL REFERENCES directory_mosque (id) ON DELETE RESTRICT) STRICT;".into(), Expect::Accepted),
+        ("a new non-unique index", "CREATE INDEX community_event_title_ix ON community_event (title);".into(), Expect::Accepted),
+        ("a closed set widened in place", widen.into(), Expect::Accepted),
+        ("DROP TABLE", "DROP TABLE platform_schema_deprecation;".into(), Expect::AllowList),
+        ("DROP INDEX", "DROP INDEX identity_profile_locale_ix;".into(), Expect::AllowList),
+        ("RENAME COLUMN", "ALTER TABLE community_event RENAME COLUMN description TO body;".into(), Expect::AllowList),
+        ("DROP COLUMN", "ALTER TABLE community_event DROP COLUMN description;".into(), Expect::AllowList),
+        ("RENAME TO", "ALTER TABLE platform_schema_deprecation RENAME TO platform_schema_retired;".into(), Expect::AllowList),
+        ("UPDATE", "UPDATE platform_locale SET label = 'x';".into(), Expect::AllowList),
+        ("DELETE", "DELETE FROM platform_schema_deprecation;".into(), Expect::AllowList),
+        ("PRAGMA", "PRAGMA foreign_keys = OFF;".into(), Expect::AllowList),
+        ("INSERT OR REPLACE", "INSERT OR REPLACE INTO platform_locale (code, label, native_label) VALUES ('zz', 'x', 'x');".into(), Expect::AllowList),
+        ("INSERT ... ON CONFLICT DO UPDATE", "INSERT INTO platform_locale (code, label, native_label) VALUES ('zz', 'x', 'x') ON CONFLICT (code) DO UPDATE SET label = 'y';".into(), Expect::AllowList),
+        ("an INSERT into the ledger", "INSERT INTO platform_schema_migration (version, name, checksum, applied_at) VALUES (99, 'x', '0000000000000000000000000000000000000000000000000000000000000000', 1);".into(), Expect::AllowList),
+        ("a trigger whose body deletes from an old table", "CREATE TABLE community_poll (id INTEGER PRIMARY KEY) STRICT; CREATE TRIGGER community_poll_wipe AFTER INSERT ON community_poll BEGIN DELETE FROM platform_schema_deprecation; END;".into(), Expect::AllowList),
+        ("CREATE VIRTUAL TABLE", "CREATE VIRTUAL TABLE search_x USING fts5 (body);".into(), Expect::AllowList),
+        ("CREATE TABLE IF NOT EXISTS", "CREATE TABLE IF NOT EXISTS platform_locale (code TEXT PRIMARY KEY) STRICT;".into(), Expect::AllowList),
+        ("WITH prefix", "WITH x AS (SELECT 1) INSERT INTO platform_feed_epoch (epoch, started_at, reason) SELECT 'e', 1, 'r' FROM x;".into(), Expect::AllowList),
+        ("an object named sqlite_", "CREATE TABLE sqlite_x (a INTEGER) STRICT;".into(), Expect::AllowList),
+    ];
+    for (name, sql, want) in &cases {
+        let got = landed(&through_migrator(dir, sql)?);
+        if got != *want {
+            return Err(format!("migration case `{name}`: expected {want:?}, landed in {got:?}"));
+        }
+        compared += 1;
+    }
+
+    // The verified gate alone, on a scratch copy, with no allow-list in front of it.
+    let not_in_table = "CREATE TABLE community_probe (id INTEGER PRIMARY KEY, kind TEXT NOT NULL, \
+                        CONSTRAINT community_probe_kind_banned CHECK (kind NOT IN ('spam', 'scam'))) STRICT;";
+    let base = migrated(dir, None)?;
+    let with_probe = migrated(dir, Some(not_in_table))?;
+    let rebuild = rebuild_with_required_column(&base, "platform_schema_deprecation")?;
+    let gate_cases: Vec<(&str, &Connection, String)> = vec![
+        ("dropped column", &base, "ALTER TABLE community_event DROP COLUMN description;".into()),
+        ("renamed column", &base, "ALTER TABLE community_event RENAME COLUMN description TO body;".into()),
+        ("dropped table", &base, "DROP TABLE platform_schema_deprecation;".into()),
+        ("renamed table", &base, "ALTER TABLE platform_schema_deprecation RENAME TO platform_schema_retired;".into()),
+        ("a new unique index on an existing table", &base, "CREATE UNIQUE INDEX community_event_title_uq ON community_event (title);".into()),
+        ("a new trigger on an existing table", &base, "CREATE TRIGGER community_event_probe BEFORE DELETE ON community_event BEGIN SELECT RAISE(ABORT, 'x'); END;".into()),
+        ("a new CHECK on an existing table", &base, "ALTER TABLE community_event ADD CONSTRAINT community_event_title_short CHECK (length(title) <= 500);".into()),
+        ("a dropped CHECK", &base, "ALTER TABLE platform_locale DROP CONSTRAINT platform_locale_direction_closed;".into()),
+        ("a closed set with a member removed", &base, "ALTER TABLE platform_locale DROP CONSTRAINT platform_locale_direction_closed; ALTER TABLE platform_locale ADD CONSTRAINT platform_locale_direction_closed CHECK (direction IN ('ltr'));".into()),
+        ("a CHECK replaced by another expression under the same name", &base, "ALTER TABLE platform_locale DROP CONSTRAINT platform_locale_tag_start; ALTER TABLE platform_locale ADD CONSTRAINT platform_locale_tag_start CHECK (code GLOB '[a-z]*');".into()),
+        ("a NOT IN list with a member added", &with_probe, "ALTER TABLE community_probe DROP CONSTRAINT community_probe_kind_banned; ALTER TABLE community_probe ADD CONSTRAINT community_probe_kind_banned CHECK (kind NOT IN ('spam', 'scam', 'news'));".into()),
+        ("a new NOT NULL column with no default (table rebuild)", &base, rebuild),
+        ("a non-STRICT new table", &base, "CREATE TABLE community_loose (id INTEGER PRIMARY KEY, note TEXT);".into()),
+    ];
+    for (name, conn, sql) in &gate_cases {
+        let sql = sql.clone();
+        match gate_on_scratch(conn, |c| c.execute_batch(&sql).map_err(|e| e.to_string())) {
+            Err(e) if e.0.contains("the verified gate refused") => {}
+            Err(e) => return Err(format!("gate case `{name}`: refused for another reason: {e}")),
+            Ok(()) => return Err(format!("gate case `{name}`: the verified gate admitted it")),
+        }
+        compared += 1;
+    }
+    // The control: the same gate admits the widening and the NOT IN text kept unchanged.
+    gate_on_scratch(&base, |c| c.execute_batch(widen).map_err(|e| e.to_string())).map_err(|e| format!("gate control: {e}"))?;
+    compared += 1;
+
+    // The ledger, through the verified plan_exec.
+    let files = crate::files(dir, Some(later))?;
+    let mut conn = masjiduna_sqlite::connection::open_memory()?;
+    migrate_files(&mut conn, &files).map_err(|e| format!("ledger setup: {e}"))?;
+    match migrate_files(&mut conn, &files) {
+        Ok(v) if v.is_empty() => {}
+        other => return Err(format!("ledger: a second run applied {other:?}")),
+    }
+    let mut edited = files.clone();
+    let last = edited.len() - 1;
+    edited[last] = new_file(edited[last].version.0, &edited[last].name, &format!("{} ", edited[last].text));
+    if landed(&migrate_files(&mut conn, &edited)) != Expect::Ledger {
+        return Err("ledger: a changed byte in an applied file was not refused".to_string());
+    }
+    if landed(&migrate_files(&mut conn, &files[..1])) != Expect::Ledger {
+        return Err("ledger: a ledger row with no file was not refused".to_string());
+    }
+    let mut gap = base_files(dir)?;
+    let next = gap.len() as u64 + 2;
+    gap.push(new_file(next, "skips_a_version", "CREATE INDEX community_event_gap_ix ON community_event (title);"));
+    let mut fresh = masjiduna_sqlite::connection::open_memory()?;
+    if landed(&migrate_files(&mut fresh, &gap)) != Expect::Ledger {
+        return Err("ledger: a missing version was not refused".to_string());
+    }
+    let applied: i64 = fresh.query_row("SELECT count(*) FROM sqlite_schema", [], |r| r.get(0)).map_err(|e| e.to_string())?;
+    if applied != 0 {
+        return Err("ledger: a refused run applied something".to_string());
+    }
+    compared += 4;
+
+    // Every row that was valid before the example migration is still accepted after it.
+    let old_conn = crate::build(dir, None)?;
+    let new_conn = crate::build(dir, Some(later))?;
+    let tables = masjiduna_sqlite::schema::table_names(&old_conn)?;
+    for t in &tables {
+        let template = fixtures::template(t).ok_or_else(|| format!("no template row for {t}"))?;
+        let row = fixtures::pairs(&fixtures::expand(template), ";")?;
+        let names: Vec<&str> = row.iter().map(|(c, _)| c.as_str()).collect();
+        let vals: Vec<&str> = row.iter().map(|(_, v)| v.as_str()).collect();
+        let mut sql = String::from("SAVEPOINT old_row; ");
+        for s in fixtures::setup(t) {
+            let mut one = s.to_string();
+            for (c, v) in &row {
+                one = one.replace(&format!("{{{c}}}"), v);
+            }
+            sql.push_str(&one);
+            sql.push_str("; ");
+        }
+        sql.push_str(&format!("INSERT INTO {t} ({}) VALUES ({}); ROLLBACK TO old_row; RELEASE old_row;", names.join(", "), vals.join(", ")));
+        err_text(new_conn.execute_batch(&sql)).map_err(|e| format!("an old INSERT into {t} fails after the migration: {e}"))?;
+        compared += 1;
+    }
+    Ok(compared)
+}
+
+pub fn run_all(schema: &str, later: &str) -> Result<Vec<ModelResult>, String> {
+    let mut out = Vec::new();
+    for case in index_cases() {
+        out.push(ModelResult { name: case.name, objects: case.objects, result: run_index_case(schema, &case) });
+    }
+    out.push(ModelResult {
+        name: "schedule history",
+        objects: "schedule_revision, its no_update and no_delete triggers, schedule_slot_revision_belongs(_insert)",
+        result: run_schedule(schema),
+    });
+    out.push(ModelResult {
+        name: "identifiers are never reused",
+        objects: "AUTOINCREMENT on platform_public_change; plain key on community_follow as the contrast",
+        result: run_ids(schema),
+    });
+    out.push(ModelResult { name: "aggregate revision check", objects: "directory_mosque.revision", result: run_revision(schema) });
+    out.push(ModelResult {
+        name: "access decisions",
+        objects: "the access tables, the launch policies of 0002, the policy loader and abac::decide_exec",
+        result: crate::build(schema, None).and_then(|c| crate::scenarios::run_access(&c)),
+    });
+    out.push(ModelResult {
+        name: "migrations through the migrator",
+        objects: "allow-list, verified gate (admitted_exec), verified ledger (plan_exec), examples/later_features.sql",
+        result: run_migrations(schema, later),
+    });
+    Ok(out)
+}

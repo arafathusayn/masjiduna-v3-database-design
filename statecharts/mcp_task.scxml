@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Generated from core/src/lifecycles.rs by the statecharts program. Do not edit by hand. -->
+<!-- Governs mcp_task.status. Moves: MCP tasks extension states; moves proposal. -->
+<scxml xmlns="http://www.w3.org/2005/07/scxml" version="1.0" initial="working">
+  <state id="working">
+    <transition event="need_input" target="input_required"/>
+    <transition event="complete" target="completed"/>
+    <transition event="fail" target="failed"/>
+    <transition event="cancel" target="cancelled"/>
+  </state>
+  <state id="input_required">
+    <transition event="resume" target="working"/>
+    <transition event="fail" target="failed"/>
+    <transition event="cancel" target="cancelled"/>
+  </state>
+  <final id="completed"/>
+  <final id="failed"/>
+  <final id="cancelled"/>
+</scxml>

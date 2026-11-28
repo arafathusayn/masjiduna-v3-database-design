@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Generated from core/src/lifecycles.rs by the statecharts program. Do not edit by hand. -->
+<!-- Governs stewardship_request.status. Moves: approve from spec; reject and withdraw proposal. -->
+<scxml xmlns="http://www.w3.org/2005/07/scxml" version="1.0" initial="pending">
+  <state id="pending">
+    <transition event="approve" target="approved"/>
+    <transition event="reject" target="rejected"/>
+    <transition event="withdraw" target="withdrawn"/>
+  </state>
+  <final id="approved"/>
+  <final id="rejected"/>
+  <final id="withdrawn"/>
+</scxml>

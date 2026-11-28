@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Generated from core/src/lifecycles.rs by the statecharts program. Do not edit by hand. -->
+<!-- Governs directory_mosque.status. Moves: proposal. -->
+<scxml xmlns="http://www.w3.org/2005/07/scxml" version="1.0" initial="pending">
+  <state id="pending">
+    <transition event="approve" target="published"/>
+    <transition event="reject" target="rejected"/>
+  </state>
+  <state id="published">
+    <transition event="suppress" target="suppressed"/>
+    <transition event="remove" target="removed"/>
+  </state>
+  <final id="rejected"/>
+  <state id="suppressed">
+    <transition event="restore" target="published"/>
+    <transition event="remove" target="removed"/>
+  </state>
+  <final id="removed"/>
+</scxml>

@@ -1,0 +1,776 @@
+# Masjiduna v3 database design
+
+This document explains the schema in `adapters/sqlite/migrations/` and the verified core in
+`core/`. Every fact is stated once. Every claim of verification names what ran; the numbers are
+in `verification/RESULTS.md` and the README, from one run of the `verify` program.
+
+## 1. Scope and requirements
+
+The owner gave these requirements, in these words:
+
+1. "We need infinite scalability for any kind of features for years of new features coming soon"
+2. "We need Domain-driven Design"
+3. "We need to make database design in a way that we never have to drop any column or make any breaking changes to the database tables ever in the future. It will only be extensible, extensible infinitely."
+4. "Apply reinforced condition/decision coverage (RC/DC) and strict formal verification on our database design. You may use Rust with Verus for verification."
+5. "We need zero-unverified and escape-hatch-free and cheating-free code."
+6. "Don't add any unreasonable limits without any benefits. Keep the limits generous."
+7. "Make the database design suitable for all countries and regions. It's a worldwide project."
+8. "We need to support localization and multiple languages in the database design from day one."
+9. "make it suitable for use by rusqlite, support safe and verified db migrations. All the database migrations must be formally verified before they can make into the database."
+10. "Use Verus for Rust formal verification"
+11. "Support a robust ACL using ABAC, not mere RBAC. make it future-proof."
+12. "DB design should be MCP-ready from day one: https://modelcontextprotocol.io/specification. In near future, we need Elicitation and other new features of MCP: https://modelcontextprotocol.io/specification/draft/client/elicitation. So make it future proof for MCP"
+
+Later the owner added:
+
+13. "The database design has to be strongly type-sound, type-safe, following finite state machine and statecharts using W3 SCXML standards so that we can do model-based testing for 100% code coverage"
+14. "We need domain driven design, implementation agnostic hexagonal architecture"
+15. "We should not be married to SQLite"
+
+What each requirement became, and its limit:
+
+- 1: no engine gives unlimited scale, and this design does not claim it. Section 10 gives the
+  numbers and the route to split a context out.
+- 3 and 9: the migrator admits only additive changes, judged by Verus-verified code (section 9).
+  The proof covers the shape of the schema. It does not judge the rows that a migration inserts.
+- 4, 5 and 10: section 14 and `verification/README.md`.
+- 13: every status column is governed by a lifecycle that is data, an SCXML file and a verified
+  machine (section 15). "100% coverage" has the exact meaning given there; path coverage of a
+  machine with a loop is infinite and is not claimed.
+- 14 and 15: section 16 and section 17. Only SQLite was run.
+
+## 2. Context map
+
+Ten bounded contexts own the tables; the table name starts with the context. `search` is a
+projection in its own database file (`adapters/sqlite/projections.sql`).
+
+```mermaid
+%%{init: {"theme":"base","themeVariables":{"fontFamily":"Inter, ui-sans-serif, system-ui, sans-serif","lineColor":"#64748b","edgeLabelBackground":"#0f172a","clusterBkg":"#f8fafc","clusterBorder":"#cbd5e1","titleColor":"#0f172a"}}}%%
+flowchart LR
+  identity["identity<br>actors and profiles"]:::blue
+  access["access<br>attributes and policies"]:::purple
+  mcp["mcp<br>clients, grants, calls"]:::purple
+  directory["directory<br>mosques"]:::yellow
+  media["media<br>uploads"]:::yellow
+  schedule["schedule<br>prayer times"]:::yellow
+  season["season<br>Ramadan programs"]:::yellow
+  stewardship["stewardship<br>requests and grants"]:::green
+  community["community<br>follows, reviews, events"]:::green
+  platform["platform<br>languages, lifecycles,<br>events, ledger"]:::grey
+  search["search<br>projection"]:::indigo
+  access -->|"decides for"| directory
+  mcp -->|"asks"| access
+  identity -->|"is the subject of"| access
+  stewardship -->|"grants a steward of"| directory
+  directory -->|"owns"| schedule
+  directory -->|"owns"| season
+  directory -->|"shows"| media
+  community -->|"points at"| directory
+  directory -.->|"rebuilt from"| search
+  classDef blue fill:#dbeafe,stroke:#2563eb,color:#1e3a8a
+  classDef purple fill:#f3e8ff,stroke:#9333ea,color:#581c87
+  classDef yellow fill:#fef9c3,stroke:#ca8a04,color:#713f12
+  classDef green fill:#dcfce7,stroke:#16a34a,color:#14532d
+  classDef grey fill:#f1f5f9,stroke:#64748b,color:#0f172a
+  classDef indigo fill:#e0e7ff,stroke:#4f46e5,color:#312e81,stroke-dasharray: 5 5
+  linkStyle default stroke:#64748b,color:#f8fafc
+```
+
+Blue is the people, purple decides who may do what, yellow is the mosque and what it owns, green
+is what people do with mosques, grey is shared plumbing, and the dashed box is a copy for search.
+
+`platform` is used by every context: languages, the lifecycle tables, the domain events and their
+delivery, the audit log, idempotency records, the public change feed, the legacy id map and the
+migration ledger.
+
+## 3. Aggregates
+
+An aggregate is changed only through its root. A root with a `revision` column takes an
+optimistic write: the command sends the revision it read, and the write wins only when it is
+still current (the verified model `revision.rs`).
+
+| Root | Tables inside it | `revision` | Referenced by |
+|---|---|---|---|
+| `identity_actor` | `identity_profile` (revision), `identity_profile_private`, `identity_notification_preference` | on the profile | every table with an actor column |
+| `directory_mosque` | `directory_mosque_translation`, `directory_mosque_slug`, `directory_mosque_contact_private`, `directory_mosque_facility`, `directory_mosque_staff` and its translation and contact, `directory_mosque_media` | yes | schedule, season, stewardship, community, media links |
+| `schedule_mosque_schedule` | `schedule_slot`, `schedule_revision`, `schedule_revision_time`, `schedule_validation_state`, `schedule_validation_issue`, `schedule_exception`, `schedule_publication` | yes | the slot's `current_revision_id` points into its own revisions |
+| `season_season` | none | yes | `season_program` |
+| `season_program` | `season_program_session`, `season_session_person` | yes | none |
+| `stewardship_request` | none | yes | `stewardship_grant` is created in the same transaction as the approval |
+| `community_review`, `community_event` | the event's translation | yes | none |
+| `media_asset` | `media_variant`, `media_job` | no | `directory_mosque_media` |
+| `access_policy` | `access_policy_action`, `access_policy_condition`, `access_policy_retirement` | no: a policy never changes; a new version is a new row | `access_decision_log` |
+| `mcp_grant` | `mcp_grant_scope`, `mcp_token` | no | `mcp_input_request`, `mcp_task` |
+
+## 4. Conventions
+
+Each convention is in the header of `0001_baseline.sql`. The reasons:
+
+- **Every table is STRICT.** A column holds only its declared type. The gate also refuses a
+  table that is not STRICT.
+- **A table name starts with its context**, so ownership is visible in every query.
+- **`_private` tables** hold contact data that public queries must never read. The search
+  projection reads none of them.
+- **Instants are INTEGER Unix milliseconds; local dates are TEXT `YYYY-MM-DD`.** An instant has
+  no time zone; a local date is the date as the mosque sees it.
+- **Worldwide.** No column defaults to a country, a time zone, a language or a currency.
+- **Every language is a row of `platform_locale`**, with a text direction. Text that people read
+  has a translation table next to its owner. Every lookup that a person reads has a `_label`
+  table. Adding a language is one INSERT.
+- **Prayer times are minutes 0 to 1439 and a day offset of 0 or 1**, so a time after midnight
+  belongs to the right day.
+- **Booleans are INTEGER 0 or 1**, each with an `IN (0, 1)` CHECK.
+- **Every constraint has a name**, so a later migration can widen it in place.
+- **One CHECK states one rule.** RC/DC produced this rule: two rules in one CHECK hide which one
+  refused a row, and two CHECKs that refuse each other's test rows were merged into one rule.
+- **No `IS NULL OR` guard.** A CHECK passes when its expression is NULL. RC/DC showed that such a
+  guard never changes an outcome, so it is dead code.
+- **Uniqueness is a named `CREATE UNIQUE INDEX`**, never `UNIQUE` inside a table, so every unique
+  rule is an object the gate can see.
+- **Open value sets are lookup tables; closed sets are named CHECKs.** A value set owned by an
+  outside protocol (MCP versions, input kinds) is a lookup table, because it will grow.
+- **Every foreign key is `ON DELETE RESTRICT`.** Nothing cascades.
+- **Every foreign key column is the first column of an index**, so a RESTRICT check never scans.
+- **No secret in clear.** No password, access token, refresh token or third-party credential.
+  A token is stored only as its SHA-256.
+- **Better Auth tables are separate.** Nothing here references them; `identity_actor.id` equals
+  the Better Auth user id.
+- **Connection settings** (`foreign_keys`, `recursive_triggers`, `synchronous = FULL`, WAL,
+  `busy_timeout = 5000`) are set by the adapter's one connection opener
+  (`adapters/sqlite/src/connection.rs`). "Permanent", "append-only" and "final" in this document
+  always mean: for connections opened through the adapter. Without `recursive_triggers`,
+  `INSERT OR REPLACE` deletes a kept row without firing its trigger; the runner shows this
+  (section 14). A person with the file and another tool can also drop a trigger. No SQLite schema
+  stops that.
+
+## 5. Access control (ABAC)
+
+**Subjects, resources, actions, attributes.** A subject is an actor. A resource has a type in
+`access_resource_type`. An action is a row of `access_action` (`directory.mosque.update`) with
+its resource type. An attribute is a row of `access_attribute` with a holder (subject, resource,
+action, environment), a value type (text or integer) and a source:
+
+| Source | Where the value comes from |
+|---|---|
+| assigned | rows of `access_subject_attribute` or `access_resource_attribute`, in force when not revoked and inside `valid_from` and `valid_until` |
+| derived | a query over domain tables (below) |
+| supplied | the application, for each request (from authentication or the transport) |
+
+The derived attributes and their queries (in `adapters/sqlite/src/access.rs`):
+
+- `steward_of_mosque`: `SELECT mosque_id FROM stewardship_grant WHERE actor_id = ? AND revoked_at IS NULL`.
+- `required_scope`: `SELECT scope FROM mcp_scope_action WHERE action = ? AND retired_at IS NULL`.
+- `actor_kind`, `mosque_id`, `owner_actor_id`, `country_code`, `status`: read from the row the
+  request is about (`identity_actor.kind`, and the resource's own columns).
+
+**Policies.** A policy has an effect (permit or deny), the actions it covers (or all actions),
+conditions, and a validity window. A condition compares a left attribute with another attribute,
+with a value, or tests presence: `eq`, `ne`, `lt`, `le`, `gt`, `ge`, `present`, `absent`.
+
+**The decision rule.** Conditions are three-valued: an attribute the request does not know is
+UNKNOWN. A permit applies when every condition is TRUE. A deny applies unless some condition is
+FALSE, so an unknown fact never lifts a deny (fail closed). Any applying deny wins. Without an
+applying permit the answer is deny.
+
+**A role is a special case.** `platform_role eq 'super_admin'` is one condition. A rule that no
+role can express is just as short: `steward_of_mosque eq mosque_id` permits mosque 1 and denies
+mosque 2 for the same actor.
+
+**Change without a schema change.** A new attribute, action or policy is an INSERT. A policy is
+never updated: a new version is a new row, and the old one gets a row in
+`access_policy_retirement`. The definition of an attribute (`code`, `holder`, `value_type`,
+`source`) and of an action (`code`, `resource_type`) is fixed after insert by a trigger, because
+the type and kind triggers check stored values only when they are inserted.
+
+**What the theorems say** (`core/src/abac.rs`; `decide_exec` is proven equal to the rule):
+no policy means deny; a deny that applies wins over any permit; the order of the policies does
+not matter; replacing an unknown attribute by any known value never turns a deny into a permit;
+adding a deny never turns a deny into a permit; adding a permit never turns a permit into a deny;
+retiring a permit never turns a deny into a permit.
+
+**What stays the application's job.** It must call the decision for every command and every
+protected read, through `masjiduna_ports::access::decide`. It must supply honest attributes. A
+list query needs its own filter: the decision is per resource. No proof covers these.
+
+The launch policies are in `0002_launch_access_policies.sql`, each traced to the rewrite spec.
+They need the owner's confirmation (section 13).
+
+## 6. MCP
+
+Pages read on 2026-11-28: the specification at `https://modelcontextprotocol.io/specification`
+(protocol versions `2026-07-28`, the stateless one, and `2025-11-25`, the one with `initialize`),
+the draft Elicitation page, the authorization page, and the Tasks extension
+(`io.modelcontextprotocol/tasks`).
+
+| Protocol item | Stored in |
+|---|---|
+| Client identity (Client ID Metadata Document, pre-registration, or the deprecated dynamic registration) | `mcp_client` (`client_id`, `registration`) |
+| Protocol version (`MCP-Protocol-Version`, `_meta` key) | `mcp_protocol_version` (lookup), `mcp_call.protocol_version` |
+| Capabilities and client info in `_meta` | nothing stored: they come with each request, and the stateless version keeps no session |
+| Tools, resources, prompts | `mcp_primitive` (kind, name, the access action it needs) and `mcp_primitive_translation` |
+| Authorization: OAuth 2.1, audience per RFC 8707, scopes | `mcp_grant` (client, actor, resource), `mcp_grant_scope`, `mcp_scope` and `mcp_scope_action` |
+| Tokens | `mcp_token`: only the SHA-256 of a token, its kind, expiry and rotation |
+| `403 insufficient_scope` | the decision: the launch deny policy `mcp.token_scope` |
+| Elicitation (`elicitation/create`, form and url mode, accept, decline, cancel) | `mcp_input_request` (kind from `mcp_input_kind`, mode, message, requested schema or url, status) |
+| Tasks (working, input_required, completed, failed, cancelled; `taskId`, `ttlMs`, `pollIntervalMs`) | `mcp_task`, stored before the response |
+| Calls | `mcp_call`: method, protocol version, outcome, time |
+
+**The storage rules of the Elicitation page.** A request is bound to its client and its actor
+(columns fixed after insert by `mcp_input_request_bound`). `origin_sha256` is the SHA-256 of the
+original method and arguments, so a retry is matched to its request. Form mode must not ask for
+secrets: the requested schema is stored, and `response_content` is stored only when a command
+needs it. URL mode: the URL is stored and a CHECK requires an `http` or `https` scheme; that it
+holds no personal data, is not pre-authenticated, and is opened by the same person is the
+application's job. Credentials of a third party are never sent to the client and never stored.
+
+**What a change costs.** A new protocol version: one INSERT into `mcp_protocol_version`. A new
+input kind: one INSERT into `mcp_input_kind`. A new primitive: INSERTs into `mcp_primitive` and
+its translation. A new state of a task or of an input request: a widened CHECK and INSERTs into
+the lifecycle tables. A new extension: new tables.
+
+**Left out on purpose.** Skills over MCP and MCP Apps (`io.modelcontextprotocol/ui`) are
+extensions that no feature needs yet; each would be new tables. Sessions of the old version are
+not stored.
+
+## 7. Worldwide and languages
+
+- Each mosque has its own `country_code` (ISO 3166, two letters) and `timezone` (IANA), with no
+  default.
+- `platform_locale` holds BCP 47 tags and a direction (`ltr`, `rtl`).
+- Translation tables sit next to their owners (mosque, staff, event, MCP primitive); lookups
+  that people read have `_label` tables; the lifecycle states have
+  `platform_lifecycle_state_label`.
+- Seasons are per country, with a default row for countries without their own.
+- Search: the FTS5 tokenizer keeps combining marks inside a word (Bangla, Hindi, Arabic). Languages
+  written without spaces (Chinese, Japanese, Thai) need the trigram tokenizer; the projection is
+  rebuilt for them.
+
+## 8. Limits
+
+Every bound in the schema, and where it comes from:
+
+| Bound | Column | Source |
+|---|---|---|
+| 1 to 10,485,760 bytes | `media_asset.original_bytes` | rewrite spec 10.2 (10 MiB) |
+| 1 to 12,000 pixels | media width and height | rewrite spec 10.2 |
+| 0 to 1439 | prayer and session minutes | rewrite spec 8.3 (minutes of a day) |
+| day offset 0 or 1 | `schedule_revision_time`, `season_program_session` | rewrite spec 8.3 |
+| at most 14 days | `schedule_exception`: a super admin accepts a failed validation | rewrite spec 8.3 |
+| 16 characters | `identity_profile_private.whatsapp_number` | E.164 |
+| 2 letters | country codes | ISO 3166-1 alpha-2 |
+| 100 to 599 | `platform_idempotency_record.response_status` | HTTP status codes |
+| 64 hex characters | every SHA-256 column | SHA-256 |
+| 36 characters | every UUID column | UUID text form |
+| -90 to 90, -180 to 180 | latitude, longitude | geography |
+| nights 1 to 30 | `season_program_session` khatam and start night | a Hijri month |
+| 1300 to 1999 | Hijri years | a guard: it stops a Gregorian year typed by mistake |
+| 1 to 2048 | MCP `client_id`, grant `resource` | URL length that clients and servers accept |
+| 1 to 255 | `mcp_input_request.input_key`, `mcp_task.id`, `mcp_primitive.name`, resource ids | judgement call |
+| 1 to 64 | phone numbers | judgement call: room for extensions and formatting |
+| 1 to 255 | slug, idempotency key, actor id | judgement call |
+| 1 to 100 | rakats | judgement call |
+
+Every text that a person types is only required to be not blank.
+
+**Validation rows are bounded too.** Validation keeps a high-water mark for each mosque
+(`schedule_validation_state`) and one row for each date that failed
+(`schedule_validation_issue`). It does not keep one row for each valid date, which would be one
+row per mosque per day forever.
+
+## 9. Migrations
+
+**Policy: additive only.** A migration may add a table, a nullable column (or a NOT NULL column
+with a default), a non-unique index, a view, a trigger on a new table, rows, and a wider closed set.
+It may never drop, rename or narrow anything.
+
+**Four checks, all required.** In `masjiduna_ports::migration::migrate`, written once against
+the ports:
+
+1. The verified ledger decision `plan_exec`: the files are numbered 1, 2, 3 without a gap, and
+   every ledger row matches its file's version and SHA-256. Otherwise nothing runs.
+2. The adapter's allow-list: only the statement forms above; no `UPDATE`, `DELETE`, `PRAGMA`,
+   `ATTACH`, `INSERT OR`, `ON CONFLICT`, `WITH`, virtual table, `IF NOT EXISTS`, `sqlite_` name
+   or write into the ledger; a trigger body may only `SELECT`.
+3. A dry run on an empty copy of the schema, judged by the verified gate `admitted_exec`.
+4. The real run inside `BEGIN IMMEDIATE`, the ledger row, the gate again on the schema inside the
+   transaction, and the foreign-key check, then COMMIT. Any failure is a ROLLBACK.
+
+There is no flag that skips a check.
+
+**Why a new CHECK, unique index or trigger on an old table is refused.** It is not always
+harmless: `CHECK (c IS NOT NULL)` on a new nullable column passes on an empty table and then
+breaks every old INSERT that leaves `c` out. The route that needs no override is a new side table
+keyed by the owner row, with its own rules (example 6 in `examples/later_features.sql`).
+
+**What the gate cannot see.**
+- An old reader can meet a new member of a widened closed set.
+- The rows a migration INSERTs are not judged by any proof. For example, the launch policies of
+  `0002` are judged by people, not by the gate.
+- A rule is compared as text after normalising tokens, so two spellings of the same rule count as
+  different, and the gate refuses the change.
+
+## 10. Scale
+
+SQLite has one writer at a time and runs on one host. Estimates for about 330,000 mosques over
+three years:
+
+- Mosques and their child rows: 330,000 roots, about 3 million child rows.
+- Schedules: one slot per mosque per changed date. At one change a week, 330,000 × 52 × 3 is
+  about 51 million slots, with a revision and about six time rows each: about 360 million rows.
+  This is the largest table group; it grows without bound and is kept, because history is a
+  product feature.
+- Follows and reviews: bounded by users; tens of millions at most.
+- Tables that grow without bound unless a job prunes them: idempotency records, the public
+  change feed, delivered events, the access decision log and MCP calls. Their tables allow
+  DELETE for that reason. The retention periods are the owner's to set (section 13); the
+  schema enforces none.
+
+"Infinite scalability" is not something any engine gives. The design keeps the contexts apart.
+Read from the built schema with `pragma_foreign_key_list`, the foreign keys between contexts
+point into `identity`, `platform` and `directory`, plus `directory` to `media` (mosque photos),
+`mcp` to `access` (grants and decisions) and `platform` to `mcp` (the client of an audit row).
+Schedule, season, stewardship and community point at nothing but those, so any of them can move
+to its own store later, keeping the mosque id as a plain value.
+
+## 11. Events, feeds and projections
+
+- **Domain events.** A command that changes an aggregate writes its rows and one row of
+  `platform_domain_event` in the same transaction. Events are permanent.
+- **Delivery.** Each consumer (`platform_event_consumer`) gets one `platform_event_delivery` row
+  for each event. A worker leases it, delivers it, and retries or dead-letters it, by the lifecycle
+  in section 15. `platform_consumer_position` keeps, for each consumer and aggregate, the last
+  sequence it handled.
+- **Public change feed.** `platform_public_change` lists what changed in public data, so a
+  client can sync. `platform_feed_epoch` has one row for each database history: a restore
+  inserts a new epoch, and a client on an old epoch syncs from scratch.
+- **Idempotency.** `platform_idempotency_record` stores the key, a hash of the request, the
+  response status and body, and an expiry, so a retried command returns the first answer.
+- **Audit.** `platform_audit_log` is permanent and written in the same transaction as the change.
+  It holds no profile content, so erasing an account never needs to change it.
+- **Search.** `adapters/sqlite/projections.sql` builds an FTS5 index in its own file
+  (`search.db`). It is rebuilt from the directory tables, reads no `_private` table, and decides
+  nothing. Because it is a separate file, the migrator and its gate never see it.
+
+## 12. Legacy data
+
+`legacy-map.md` maps every old table and column to its new place: 12 old tables and 119
+columns. Four columns are not migrated: sessions and passwords stay with the auth provider. 21
+columns are marked "unclear" and are open decisions (section 13). `platform_legacy_id_map` pairs
+each old id with its new id during the import. `platform_etl_quarantine` holds a row that cannot
+be converted, so the import never drops a row silently.
+
+## 13. Open decisions
+
+Each item needs the owner. None is settled by this design.
+
+1. **The engine.** The rewrite spec names Bun and Drizzle; requirement 9 moves the client to
+   `rusqlite` with its bundled SQLite. This is a departure from the spec.
+2. **Proposed lifecycles.** The machines of `directory_mosque.status`, `media_job.status`,
+   `directory_mosque_media.status` and `community_event.status` are proposals; the spec does not
+   give their moves. Section 15 marks the source of each machine.
+3. **A new row starts in the initial state.** Every status column refuses an INSERT in any other
+   state. An import of old rows in a later state must therefore walk the moves (the runner does
+   this), or the rule must be relaxed by a new migration for the import.
+4. **What "permanent" means.** It holds for connections opened through the adapter (section 4).
+   Without `recursive_triggers`, `INSERT OR REPLACE` deletes a kept row without firing its
+   trigger. A person with the file and another tool can do anything. Six tables allow DELETE on
+   purpose (`access_decision_log`, `mcp_call`, `mcp_input_request`, `mcp_task`, `mcp_token`,
+   `schedule_slot`); on them REPLACE is the same as DELETE then INSERT, so no second guard was
+   added.
+5. **The launch policies** in `0002_launch_access_policies.sql`. Each is traced to the spec. No
+   proof judges rows; people must read them.
+6. **OAuth tokens.** Only the SHA-256 of an access or refresh token is stored. Whether the
+   server issues its own tokens or only checks tokens of an outside authorization server decides
+   whether `mcp_token` is used at all.
+7. **Retention.** The periods for idempotency records, the public feed, delivered events, the
+   access decision log and MCP calls.
+8. **Gate strictness.** The gate refuses every new CHECK, unique index or trigger on an old
+   table, even a harmless one. The way around is a side table (section 9). A looser gate would
+   need a proof that the new rule holds for every old row, which needs the rows.
+9. **The unclear legacy columns** in `legacy-map.md`: the user name fields and profile image,
+   the old notifications, the prayer time history, and two columns of the old mosques and
+   profiles.
+
+## 14. Verification
+
+`verification/README.md` gives the method, what each tool trusts and the caveats. In short:
+
+- **Verus** proves the core (`core/`): the additive gate, the ledger plan, the access decision,
+  the generic lifecycle machine and its conformance judge, the coverage judge, and the models of
+  revisions, ids, schedules, coupled columns and partial unique indexes. It runs with
+  `--no-cheating`, and a scan refuses every escape hatch. Each mutant changes one piece of the
+  core and must fail to verify.
+- **RC/DC on the engine.** `rcdc` reads every CHECK, partial index WHERE and trigger WHEN from
+  the built schema, splits each into conditions, and runs rows on SQLite to show that each
+  condition changes the outcome (MC/DC) and that each condition can vary while the outcome stays
+  the same (RC/DC). The verified judge in `core/src/coverage.rs` gives the verdict. A pair that
+  SQLite cannot reach is proven so by Verus, not marked by hand.
+- **Models.** Each verified model is compared with SQLite on the same inputs: the gate, the
+  ledger, the access decision, revisions, partial unique indexes, coupled columns.
+- **Lifecycles**: section 15.
+- **REPLACE and fixed columns.** Every table that keeps its rows is tried with `INSERT OR
+  REPLACE`, and every column fixed after insert is tried with an UPDATE.
+
+## 15. Lifecycles and statecharts
+
+Every status column has a lifecycle, and each lifecycle exists in six places that must agree.
+`rcdc` checks that they do:
+
+1. the Rust enum and machine in `core/src/lifecycles.rs`, verified by Verus;
+2. the SCXML file in `statecharts/`, generated from the core by the `statecharts` program;
+3. the rows of `platform_lifecycle`, `platform_lifecycle_state` and
+   `platform_lifecycle_transition`;
+4. the CHECK list of the column;
+5. the column's DEFAULT, which is the initial state;
+6. the parse of every state code back into the enum.
+
+**The rules on the engine.** For each status column, two triggers look the machine up in the
+lifecycle tables:
+
+- `{table}_{column}_start` (BEFORE INSERT) refuses a new row in a known state that is not the
+  initial one;
+- `{table}_{column}_move` (BEFORE UPDATE OF the column) refuses a move from one known state to
+  another that is not a row of `platform_lifecycle_transition`.
+
+A state that is not known passes both and is refused by the column's CHECK. A state is final
+when no move leaves it; that is derived, never stored. The lifecycle tables are append-only, so a
+machine can grow (new states and moves by INSERT) and never lose a move.
+
+**The SCXML subset.** `<scxml>`, `<state>`, `<final>` and `<transition event target>`: no data
+model, no executable content, no parallel or history states. `verify` validates every file
+against the W3C SCXML 1.0 schema with `xmllint --nonet` and the schema files copied into
+`verification/w3c-scxml/`. `rcdc` reads the files with its own small reader, which shares no code
+with the generator.
+
+**What "100% coverage" means here.** For every lifecycle, on SQLite:
+
+- every state is entered (by the shortest path of moves from the initial state);
+- every transition is taken;
+- every pair of states (n × n, including a state to itself) is tried as an UPDATE;
+- an INSERT is tried in every state.
+
+The verified `conforms_exec` and `insert_conforms_exec` judge the observed outcomes against the
+machine: an UPDATE must succeed exactly when the pair is a move or the same state, and an INSERT
+exactly in the initial state. Path coverage is not claimed: `community_review` and
+`platform_event_delivery` have loops, so their paths are infinite.
+
+**The type rules**, checked by `rcdc` over the built schema: every table is STRICT; an `ANY`
+column has a trigger that checks `typeof`; every `status` or `state` column has a lifecycle;
+every flag column has an `IN (0, 1)` CHECK; every JSON column has a `json_valid` CHECK. In Rust,
+each state is an enum and the identifiers that cross a port have their own types
+(`masjiduna_ports::ids`).
+
+#### `directory_mosque.status` (proposal)
+
+```mermaid
+%%{init: {"theme":"base","themeVariables":{"fontFamily":"Inter, ui-sans-serif, system-ui, sans-serif","lineColor":"#64748b","edgeLabelBackground":"#0f172a","clusterBkg":"#f8fafc","clusterBorder":"#cbd5e1","titleColor":"#0f172a"}}}%%
+flowchart LR
+  pending["pending"]:::blue
+  published["published"]:::yellow
+  rejected["rejected"]:::green
+  suppressed["suppressed"]:::yellow
+  removed["removed"]:::green
+  pending -->|"approve"| published
+  pending -->|"reject"| rejected
+  published -->|"suppress"| suppressed
+  published -->|"remove"| removed
+  suppressed -->|"restore"| published
+  suppressed -->|"remove"| removed
+  classDef blue fill:#dbeafe,stroke:#2563eb,color:#1e3a8a
+  classDef yellow fill:#fef9c3,stroke:#ca8a04,color:#713f12
+  classDef green fill:#dcfce7,stroke:#16a34a,color:#14532d
+  linkStyle default stroke:#64748b,color:#f8fafc
+```
+
+Blue is the state a new row starts in, yellow is a state with a move out, green is a final state.
+
+#### `media_asset.state` (states from spec; moves proposal)
+
+```mermaid
+%%{init: {"theme":"base","themeVariables":{"fontFamily":"Inter, ui-sans-serif, system-ui, sans-serif","lineColor":"#64748b","edgeLabelBackground":"#0f172a","clusterBkg":"#f8fafc","clusterBorder":"#cbd5e1","titleColor":"#0f172a"}}}%%
+flowchart LR
+  pending["pending"]:::blue
+  processing["processing"]:::yellow
+  ready["ready"]:::green
+  failed["failed"]:::green
+  pending -->|"start"| processing
+  pending -->|"expire"| failed
+  processing -->|"finish"| ready
+  processing -->|"fail"| failed
+  classDef blue fill:#dbeafe,stroke:#2563eb,color:#1e3a8a
+  classDef yellow fill:#fef9c3,stroke:#ca8a04,color:#713f12
+  classDef green fill:#dcfce7,stroke:#16a34a,color:#14532d
+  linkStyle default stroke:#64748b,color:#f8fafc
+```
+
+Blue is the state a new row starts in, yellow is a state with a move out, green is a final state.
+
+#### `media_job.status` (proposal)
+
+```mermaid
+%%{init: {"theme":"base","themeVariables":{"fontFamily":"Inter, ui-sans-serif, system-ui, sans-serif","lineColor":"#64748b","edgeLabelBackground":"#0f172a","clusterBkg":"#f8fafc","clusterBorder":"#cbd5e1","titleColor":"#0f172a"}}}%%
+flowchart LR
+  queued["queued"]:::blue
+  leased["leased"]:::yellow
+  done["done"]:::green
+  failed["failed"]:::green
+  queued -->|"lease"| leased
+  leased -->|"finish"| done
+  leased -->|"release"| queued
+  leased -->|"fail"| failed
+  classDef blue fill:#dbeafe,stroke:#2563eb,color:#1e3a8a
+  classDef yellow fill:#fef9c3,stroke:#ca8a04,color:#713f12
+  classDef green fill:#dcfce7,stroke:#16a34a,color:#14532d
+  linkStyle default stroke:#64748b,color:#f8fafc
+```
+
+Blue is the state a new row starts in, yellow is a state with a move out, green is a final state.
+
+#### `directory_mosque_media.status` (proposal)
+
+```mermaid
+%%{init: {"theme":"base","themeVariables":{"fontFamily":"Inter, ui-sans-serif, system-ui, sans-serif","lineColor":"#64748b","edgeLabelBackground":"#0f172a","clusterBkg":"#f8fafc","clusterBorder":"#cbd5e1","titleColor":"#0f172a"}}}%%
+flowchart LR
+  draft["draft"]:::blue
+  published["published"]:::yellow
+  removed["removed"]:::green
+  draft -->|"publish"| published
+  draft -->|"remove"| removed
+  published -->|"remove"| removed
+  classDef blue fill:#dbeafe,stroke:#2563eb,color:#1e3a8a
+  classDef yellow fill:#fef9c3,stroke:#ca8a04,color:#713f12
+  classDef green fill:#dcfce7,stroke:#16a34a,color:#14532d
+  linkStyle default stroke:#64748b,color:#f8fafc
+```
+
+Blue is the state a new row starts in, yellow is a state with a move out, green is a final state.
+
+#### `schedule_slot.status` (spec)
+
+```mermaid
+%%{init: {"theme":"base","themeVariables":{"fontFamily":"Inter, ui-sans-serif, system-ui, sans-serif","lineColor":"#64748b","edgeLabelBackground":"#0f172a","clusterBkg":"#f8fafc","clusterBorder":"#cbd5e1","titleColor":"#0f172a"}}}%%
+flowchart LR
+  active["active"]:::blue
+  cancelled["cancelled"]:::green
+  active -->|"cancel"| cancelled
+  classDef blue fill:#dbeafe,stroke:#2563eb,color:#1e3a8a
+  classDef yellow fill:#fef9c3,stroke:#ca8a04,color:#713f12
+  classDef green fill:#dcfce7,stroke:#16a34a,color:#14532d
+  linkStyle default stroke:#64748b,color:#f8fafc
+```
+
+Blue is the state a new row starts in, yellow is a state with a move out, green is a final state.
+
+#### `season_program.status` (confirm from spec; withdraw proposal)
+
+```mermaid
+%%{init: {"theme":"base","themeVariables":{"fontFamily":"Inter, ui-sans-serif, system-ui, sans-serif","lineColor":"#64748b","edgeLabelBackground":"#0f172a","clusterBkg":"#f8fafc","clusterBorder":"#cbd5e1","titleColor":"#0f172a"}}}%%
+flowchart LR
+  unconfirmed["unconfirmed"]:::blue
+  confirmed["confirmed"]:::yellow
+  withdrawn["withdrawn"]:::green
+  unconfirmed -->|"confirm"| confirmed
+  unconfirmed -->|"withdraw"| withdrawn
+  confirmed -->|"withdraw"| withdrawn
+  classDef blue fill:#dbeafe,stroke:#2563eb,color:#1e3a8a
+  classDef yellow fill:#fef9c3,stroke:#ca8a04,color:#713f12
+  classDef green fill:#dcfce7,stroke:#16a34a,color:#14532d
+  linkStyle default stroke:#64748b,color:#f8fafc
+```
+
+Blue is the state a new row starts in, yellow is a state with a move out, green is a final state.
+
+#### `stewardship_request.status` (approve from spec; reject and withdraw proposal)
+
+```mermaid
+%%{init: {"theme":"base","themeVariables":{"fontFamily":"Inter, ui-sans-serif, system-ui, sans-serif","lineColor":"#64748b","edgeLabelBackground":"#0f172a","clusterBkg":"#f8fafc","clusterBorder":"#cbd5e1","titleColor":"#0f172a"}}}%%
+flowchart LR
+  pending["pending"]:::blue
+  approved["approved"]:::green
+  rejected["rejected"]:::green
+  withdrawn["withdrawn"]:::green
+  pending -->|"approve"| approved
+  pending -->|"reject"| rejected
+  pending -->|"withdraw"| withdrawn
+  classDef blue fill:#dbeafe,stroke:#2563eb,color:#1e3a8a
+  classDef yellow fill:#fef9c3,stroke:#ca8a04,color:#713f12
+  classDef green fill:#dcfce7,stroke:#16a34a,color:#14532d
+  linkStyle default stroke:#64748b,color:#f8fafc
+```
+
+Blue is the state a new row starts in, yellow is a state with a move out, green is a final state.
+
+#### `community_review.status` (approve and edit from spec; reject and remove proposal)
+
+```mermaid
+%%{init: {"theme":"base","themeVariables":{"fontFamily":"Inter, ui-sans-serif, system-ui, sans-serif","lineColor":"#64748b","edgeLabelBackground":"#0f172a","clusterBkg":"#f8fafc","clusterBorder":"#cbd5e1","titleColor":"#0f172a"}}}%%
+flowchart LR
+  pending["pending"]:::blue
+  published["published"]:::yellow
+  rejected["rejected"]:::green
+  removed["removed"]:::green
+  pending -->|"approve"| published
+  pending -->|"reject"| rejected
+  pending -->|"remove"| removed
+  published -->|"edit"| pending
+  published -->|"remove"| removed
+  classDef blue fill:#dbeafe,stroke:#2563eb,color:#1e3a8a
+  classDef yellow fill:#fef9c3,stroke:#ca8a04,color:#713f12
+  classDef green fill:#dcfce7,stroke:#16a34a,color:#14532d
+  linkStyle default stroke:#64748b,color:#f8fafc
+```
+
+Blue is the state a new row starts in, yellow is a state with a move out, green is a final state.
+
+#### `community_event.status` (proposal)
+
+```mermaid
+%%{init: {"theme":"base","themeVariables":{"fontFamily":"Inter, ui-sans-serif, system-ui, sans-serif","lineColor":"#64748b","edgeLabelBackground":"#0f172a","clusterBkg":"#f8fafc","clusterBorder":"#cbd5e1","titleColor":"#0f172a"}}}%%
+flowchart LR
+  published["published"]:::blue
+  cancelled["cancelled"]:::yellow
+  removed["removed"]:::green
+  published -->|"cancel"| cancelled
+  published -->|"remove"| removed
+  cancelled -->|"remove"| removed
+  classDef blue fill:#dbeafe,stroke:#2563eb,color:#1e3a8a
+  classDef yellow fill:#fef9c3,stroke:#ca8a04,color:#713f12
+  classDef green fill:#dcfce7,stroke:#16a34a,color:#14532d
+  linkStyle default stroke:#64748b,color:#f8fafc
+```
+
+Blue is the state a new row starts in, yellow is a state with a move out, green is a final state.
+
+#### `platform_event_delivery.status` (spec)
+
+```mermaid
+%%{init: {"theme":"base","themeVariables":{"fontFamily":"Inter, ui-sans-serif, system-ui, sans-serif","lineColor":"#64748b","edgeLabelBackground":"#0f172a","clusterBkg":"#f8fafc","clusterBorder":"#cbd5e1","titleColor":"#0f172a"}}}%%
+flowchart LR
+  pending["pending"]:::blue
+  leased["leased"]:::yellow
+  done["done"]:::green
+  dead["dead"]:::yellow
+  pending -->|"lease"| leased
+  leased -->|"deliver"| done
+  leased -->|"retry"| pending
+  leased -->|"dead_letter"| dead
+  dead -->|"repeat"| pending
+  classDef blue fill:#dbeafe,stroke:#2563eb,color:#1e3a8a
+  classDef yellow fill:#fef9c3,stroke:#ca8a04,color:#713f12
+  classDef green fill:#dcfce7,stroke:#16a34a,color:#14532d
+  linkStyle default stroke:#64748b,color:#f8fafc
+```
+
+Blue is the state a new row starts in, yellow is a state with a move out, green is a final state.
+
+#### `mcp_input_request.status` (MCP elicitation actions; expire proposal)
+
+```mermaid
+%%{init: {"theme":"base","themeVariables":{"fontFamily":"Inter, ui-sans-serif, system-ui, sans-serif","lineColor":"#64748b","edgeLabelBackground":"#0f172a","clusterBkg":"#f8fafc","clusterBorder":"#cbd5e1","titleColor":"#0f172a"}}}%%
+flowchart LR
+  pending["pending"]:::blue
+  accepted["accepted"]:::green
+  declined["declined"]:::green
+  cancelled["cancelled"]:::green
+  expired["expired"]:::green
+  pending -->|"accept"| accepted
+  pending -->|"decline"| declined
+  pending -->|"cancel"| cancelled
+  pending -->|"expire"| expired
+  classDef blue fill:#dbeafe,stroke:#2563eb,color:#1e3a8a
+  classDef yellow fill:#fef9c3,stroke:#ca8a04,color:#713f12
+  classDef green fill:#dcfce7,stroke:#16a34a,color:#14532d
+  linkStyle default stroke:#64748b,color:#f8fafc
+```
+
+Blue is the state a new row starts in, yellow is a state with a move out, green is a final state.
+
+#### `mcp_task.status` (MCP tasks extension states; moves proposal)
+
+```mermaid
+%%{init: {"theme":"base","themeVariables":{"fontFamily":"Inter, ui-sans-serif, system-ui, sans-serif","lineColor":"#64748b","edgeLabelBackground":"#0f172a","clusterBkg":"#f8fafc","clusterBorder":"#cbd5e1","titleColor":"#0f172a"}}}%%
+flowchart LR
+  working["working"]:::blue
+  input_required["input_required"]:::yellow
+  completed["completed"]:::green
+  failed["failed"]:::green
+  cancelled["cancelled"]:::green
+  working -->|"need_input"| input_required
+  working -->|"complete"| completed
+  working -->|"fail"| failed
+  working -->|"cancel"| cancelled
+  input_required -->|"resume"| working
+  input_required -->|"fail"| failed
+  input_required -->|"cancel"| cancelled
+  classDef blue fill:#dbeafe,stroke:#2563eb,color:#1e3a8a
+  classDef yellow fill:#fef9c3,stroke:#ca8a04,color:#713f12
+  classDef green fill:#dcfce7,stroke:#16a34a,color:#14532d
+  linkStyle default stroke:#64748b,color:#f8fafc
+```
+
+Blue is the state a new row starts in, yellow is a state with a move out, green is a final state.
+
+
+## 16. Hexagonal layout
+
+```mermaid
+%%{init: {"theme":"base","themeVariables":{"fontFamily":"Inter, ui-sans-serif, system-ui, sans-serif","lineColor":"#64748b","edgeLabelBackground":"#0f172a","clusterBkg":"#f8fafc","clusterBorder":"#cbd5e1","titleColor":"#0f172a"}}}%%
+flowchart LR
+  core["core<br>verified rules, no I/O"]:::green
+  ports["ports<br>traits and the flows<br>written once"]:::blue
+  sqlite["adapters/sqlite<br>rusqlite, SQL, migrations"]:::yellow
+  rcdc["verification/rcdc"]:::purple
+  verify["verification/verify"]:::purple
+  ports -->|"uses"| core
+  sqlite -->|"implements"| ports
+  sqlite -->|"uses"| core
+  rcdc -->|"tests"| sqlite
+  verify -->|"runs"| rcdc
+  verify -->|"checks"| core
+  classDef green fill:#dcfce7,stroke:#16a34a,color:#14532d
+  classDef blue fill:#dbeafe,stroke:#2563eb,color:#1e3a8a
+  classDef yellow fill:#fef9c3,stroke:#ca8a04,color:#713f12
+  classDef purple fill:#f3e8ff,stroke:#9333ea,color:#581c87
+  linkStyle default stroke:#64748b,color:#f8fafc
+```
+
+Green is the verified core, blue is the ports, yellow is the only part that knows SQLite, purple
+is the checking tools. Every arrow points inward, toward the core.
+
+| Crate | Folder | Holds | May depend on |
+|---|---|---|---|
+| `masjiduna_core` | `core/` | every rule that Verus proves, all inside `verus! { }` | `vstd` only |
+| `masjiduna_ports` | `ports/` | the traits (schema catalogue, migration ledger, migration engine, policy source, lifecycle source, clock), the typed ids, the migration flow and the request builder of the access decision | the core |
+| `masjiduna_sqlite` | `adapters/sqlite/` | the migrations, the allow-list, the schema reader, the connection opener, and the SQLite implementation of every port | core, ports, `rusqlite`, `sha2` |
+| `masjiduna_rcdc` | `verification/rcdc/` | the RC/DC runner and the model comparisons | all of the above |
+| `masjiduna_verify` | `verification/verify/` | the `verify` and `statecharts` programs | the core |
+
+`verify` runs `cargo tree` on the core and on the ports and fails if `rusqlite` or
+`libsqlite3-sys` appears.
+
+## 17. Portability
+
+"Not married to SQLite" means this, and only this: the core and the ports name no engine, and
+the migration flow and the access decision are written once against the ports. A second engine
+needs its own adapter: its schema SQL, a reader of its catalogue for the gate, its text check in
+place of the allow-list, its triggers, and its own RC/DC run. **Only SQLite was run.** Nothing in
+the table below was run.
+
+| SQLite construct used | PostgreSQL equivalent (not run) |
+|---|---|
+| `STRICT` tables | column types are always enforced |
+| `INTEGER PRIMARY KEY` as the rowid | `bigint GENERATED ALWAYS AS IDENTITY` |
+| `CHECK (... GLOB ...)` | `CHECK (... ~ '...')` or `LIKE` |
+| `typeof()` in a trigger | `pg_typeof()`; or no `ANY` columns at all |
+| `json_valid()` | a `jsonb` column |
+| `julianday()` | `date` arithmetic |
+| partial unique index (`WHERE`) | partial unique index, same syntax |
+| BEFORE trigger with `WHEN` and `RAISE(ABORT, ...)` | BEFORE trigger function with `RAISE EXCEPTION` |
+| `recursive_triggers` for REPLACE | not needed: PostgreSQL has no `INSERT OR REPLACE`; `ON CONFLICT DO UPDATE` fires UPDATE triggers |
+| `PRAGMA foreign_keys` | always on |
+| `PRAGMA foreign_key_check` | not needed: keys are checked on each statement, or at commit when deferred |
+| `sqlite_schema` and `pragma_table_info` for the gate | `information_schema` and `pg_catalog` |
+| `BEGIN IMMEDIATE` | `BEGIN` with `LOCK TABLE platform_schema_migration` |
+| FTS5 in a separate file | `tsvector` with a GIN index, or a separate search service |
+| WAL and `synchronous = FULL` | server settings |
+

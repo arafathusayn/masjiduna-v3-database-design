@@ -1,0 +1,90 @@
+-- Example only. It is not part of the launch schema and it is not in migrations/.
+--
+-- These are six features that nobody has asked for yet. Each one is added with operations
+-- that the additive-only policy allows. The test applies this file to a database that already
+-- holds rows, and checks that no existing row or constraint changes.
+
+-- 1. A new facility kind: one INSERT, no schema change.
+INSERT INTO directory_facility_kind (code, label) VALUES ('parking', 'Parking');
+
+-- 2. A second Jummah jamaat: no statement at all.
+--    schedule_revision_time already has an ordinal, so the second jamaat is ordinal 2.
+
+-- 3. Website and social links: a new table that points at the root.
+CREATE TABLE directory_mosque_link (
+  id          INTEGER PRIMARY KEY,
+  mosque_id   INTEGER NOT NULL REFERENCES directory_mosque (id) ON DELETE RESTRICT,
+  kind        TEXT    NOT NULL,
+  url         TEXT    NOT NULL,
+  created_at  INTEGER NOT NULL,
+  CONSTRAINT directory_mosque_link_kind_not_blank CHECK (length(trim(kind)) > 0),
+  CONSTRAINT directory_mosque_link_url_not_blank  CHECK (length(trim(url)) > 0),
+  CONSTRAINT directory_mosque_link_created_ms     CHECK (created_at > 0)
+) STRICT;
+CREATE UNIQUE INDEX directory_mosque_link_mosque_kind_uq ON directory_mosque_link (mosque_id, kind);
+
+-- 4. Event categories: a new lookup table and one nullable column on an existing table.
+CREATE TABLE community_event_category (
+  code        TEXT    PRIMARY KEY NOT NULL,
+  label       TEXT    NOT NULL,
+  retired_at  INTEGER,
+  CONSTRAINT community_event_category_code_start CHECK (code GLOB '[a-z]*'),
+  CONSTRAINT community_event_category_code_chars CHECK (code NOT GLOB '*[^a-z0-9_]*')
+) STRICT;
+INSERT INTO community_event_category (code, label) VALUES ('lecture', 'Lecture'), ('iftar', 'Iftar');
+ALTER TABLE community_event ADD COLUMN category TEXT REFERENCES community_event_category (code) ON DELETE RESTRICT;
+CREATE INDEX community_event_category_ix ON community_event (category) WHERE category IS NOT NULL;
+
+-- 5. A whole new context (donations) with its own lifecycle: new tables, new triggers on them,
+--    and rows in the lifecycle tables. Nothing existing is touched.
+CREATE TABLE giving_campaign (
+  id            TEXT    PRIMARY KEY NOT NULL,
+  mosque_id     INTEGER NOT NULL REFERENCES directory_mosque (id) ON DELETE RESTRICT,
+  title         TEXT    NOT NULL,
+  goal_minor    INTEGER,
+  currency      TEXT    NOT NULL,
+  status        TEXT    NOT NULL DEFAULT 'draft',
+  revision      INTEGER NOT NULL DEFAULT 1,
+  created_at    INTEGER NOT NULL,
+  updated_at    INTEGER NOT NULL,
+  CONSTRAINT giving_campaign_id_uuid         CHECK (length(id) = 36),
+  CONSTRAINT giving_campaign_title_not_blank CHECK (length(trim(title)) > 0),
+  CONSTRAINT giving_campaign_goal_min        CHECK (goal_minor > 0),
+  CONSTRAINT giving_campaign_currency_length CHECK (length(currency) = 3),
+  CONSTRAINT giving_campaign_currency_upper  CHECK (currency = upper(currency)),
+  CONSTRAINT giving_campaign_status_closed   CHECK (status IN ('draft', 'published', 'closed')),
+  CONSTRAINT giving_campaign_revision_min    CHECK (revision >= 1),
+  CONSTRAINT giving_campaign_created_ms      CHECK (created_at > 0),
+  CONSTRAINT giving_campaign_updated_ms      CHECK (updated_at >= created_at)
+) STRICT;
+CREATE INDEX giving_campaign_mosque_ix ON giving_campaign (mosque_id, status, id);
+
+-- The new status column gets its lifecycle the way every status column does: rows in the
+-- lifecycle tables (INSERTs only) and the two lookup triggers on the new table.
+INSERT INTO platform_lifecycle (code, table_name, column_name) VALUES ('giving_campaign', 'giving_campaign', 'status');
+INSERT INTO platform_lifecycle_state (lifecycle, state, is_initial, label) VALUES
+  ('giving_campaign', 'draft', 1, 'Draft'),
+  ('giving_campaign', 'published', 0, 'Published'),
+  ('giving_campaign', 'closed', 0, 'Closed');
+INSERT INTO platform_lifecycle_transition (lifecycle, from_state, event, to_state) VALUES
+  ('giving_campaign', 'draft', 'publish', 'published'),
+  ('giving_campaign', 'published', 'close', 'closed');
+CREATE TRIGGER giving_campaign_status_start BEFORE INSERT ON giving_campaign
+WHEN (SELECT is_initial FROM platform_lifecycle_state WHERE lifecycle = 'giving_campaign' AND state = NEW.status) = 0
+BEGIN SELECT RAISE(ABORT, 'giving_campaign.status: a new row starts in the initial state'); END;
+CREATE TRIGGER giving_campaign_status_move BEFORE UPDATE OF status ON giving_campaign
+WHEN (SELECT count(*) FROM platform_lifecycle_state AS s WHERE s.lifecycle = 'giving_campaign' AND s.state = NEW.status
+      AND s.state IS NOT OLD.status AND NOT EXISTS (SELECT 1 FROM platform_lifecycle_transition AS t
+      WHERE t.lifecycle = 'giving_campaign' AND t.from_state = OLD.status AND t.to_state = NEW.status)) = 1
+BEGIN SELECT RAISE(ABORT, 'giving_campaign.status: this move is not in the lifecycle'); END;
+
+-- 6. A new rule on old data. The gate refuses a new CHECK, unique index or trigger on an
+--    existing table, so the rule lives in a new side table keyed by the owner row.
+--    Here: a mosque may record its prayer-hall capacity, which must be at least 1.
+CREATE TABLE directory_mosque_capacity (
+  mosque_id   INTEGER PRIMARY KEY REFERENCES directory_mosque (id) ON DELETE RESTRICT,
+  capacity    INTEGER NOT NULL,
+  updated_at  INTEGER NOT NULL,
+  CONSTRAINT directory_mosque_capacity_min        CHECK (capacity >= 1),
+  CONSTRAINT directory_mosque_capacity_updated_ms CHECK (updated_at > 0)
+) STRICT;

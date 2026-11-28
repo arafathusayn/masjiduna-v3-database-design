@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Generated from core/src/lifecycles.rs by the statecharts program. Do not edit by hand. -->
+<!-- Governs season_program.status. Moves: confirm from spec; withdraw proposal. -->
+<scxml xmlns="http://www.w3.org/2005/07/scxml" version="1.0" initial="unconfirmed">
+  <state id="unconfirmed">
+    <transition event="confirm" target="confirmed"/>
+    <transition event="withdraw" target="withdrawn"/>
+  </state>
+  <state id="confirmed">
+    <transition event="withdraw" target="withdrawn"/>
+  </state>
+  <final id="withdrawn"/>
+</scxml>

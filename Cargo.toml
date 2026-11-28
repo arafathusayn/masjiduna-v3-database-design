@@ -1,0 +1,7 @@
+[workspace]
+resolver = "2"
+members = ["core", "ports", "adapters/sqlite", "verification/rcdc", "verification/verify"]
+
+[workspace.dependencies]
+rusqlite = { version = "=0.43.0", features = ["bundled"] }
+sha2 = "0.10"
