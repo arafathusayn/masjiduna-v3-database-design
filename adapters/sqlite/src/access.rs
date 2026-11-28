@@ -140,10 +140,16 @@ pub fn derived_steward(conn: &Connection, actor: &ActorId, facts: &mut Facts) ->
 }
 
 /// required_scope: the scopes whose mapping to the action is not retired.
-pub fn derived_required_scope(conn: &Connection, action: &str, facts: &mut Facts) -> Result<(), String> {
+/// account_required: `access_action.account_required`; a NULL leaves it unknown.
+pub fn derived_action(conn: &Connection, action: &str, facts: &mut Facts) -> Result<(), String> {
     let mut st = conn.prepare("SELECT scope FROM mcp_scope_action WHERE action = ?1 AND retired_at IS NULL ORDER BY scope").map_err(e)?;
     let scopes: Vec<String> = st.query_map([action], |r| r.get(0)).map_err(e)?.collect::<Result<_, _>>().map_err(e)?;
     facts.set("required_scope", scopes.into_iter().map(Value::Text).collect());
+    let mut st = conn.prepare("SELECT account_required FROM access_action WHERE code = ?1").map_err(e)?;
+    let flag: Option<Option<i64>> = st.query_map([action], |r| r.get(0)).map_err(e)?.next().transpose().map_err(e)?;
+    if let Some(Some(v)) = flag {
+        facts.set("account_required", vec![Value::Int(v)]);
+    }
     Ok(())
 }
 
@@ -162,7 +168,7 @@ impl PolicySource for SqlitePolicySource<'_> {
     fn steward_of(&mut self, actor: &ActorId, facts: &mut Facts) -> Result<(), String> {
         derived_steward(self.conn, actor, facts)
     }
-    fn required_scope(&mut self, action: &str, facts: &mut Facts) -> Result<(), String> {
-        derived_required_scope(self.conn, action, facts)
+    fn action_attributes(&mut self, action: &str, facts: &mut Facts) -> Result<(), String> {
+        derived_action(self.conn, action, facts)
     }
 }

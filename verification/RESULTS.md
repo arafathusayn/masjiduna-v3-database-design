@@ -4,18 +4,18 @@ This file is written by the `rcdc` program. Do not edit it by hand.
 
 - Engine: SQLite 3.54.1, the build bundled with the `rusqlite` crate 0.43.0. The application uses the same crate with its bundled build. The migrator and `rcdc` are one Cargo workspace with one `Cargo.lock`, so they link the same build.
 - The database was built by the migrator from the migrations folder, then the example file as the next version.
-- Schema objects read from `sqlite_schema`: 100 tables, 184 indexes, 99 triggers.
-- Decisions: 418 (359 CHECK, 26 partial-index WHERE, 33 trigger WHEN).
-- Conditions: 548. Test rows run on the engine: 1303.
+- Schema objects read from `sqlite_schema`: 100 tables, 184 indexes, 100 triggers.
+- Decisions: 421 (361 CHECK, 26 partial-index WHERE, 34 trigger WHEN).
+- Conditions: 553. Test rows run on the engine: 1313.
 - Result: **PASS**
 
 | Requirement | Covered by two rows | Impossible, proven | Missing |
 |---|---|---|---|
-| Condition changes the outcome (MC/DC) | 548 | 0 | 0 |
-| Condition varies, outcome stays 1 (RC/DC) | 18 | 530 | 0 |
-| Condition varies, outcome stays 0 (RC/DC) | 6 | 542 | 0 |
+| Condition changes the outcome (MC/DC) | 553 | 0 | 0 |
+| Condition varies, outcome stays 1 (RC/DC) | 18 | 535 | 0 |
+| Condition varies, outcome stays 0 (RC/DC) | 6 | 547 | 0 |
 
-Conditions that were also seen with the value NULL: 90 of 548.
+Conditions that were also seen with the value NULL: 93 of 553.
 
 ## Failures
 
@@ -39,7 +39,7 @@ Each line runs statements on SQLite and compares every result with the predictio
 | schedule history | schedule_revision, its no_update and no_delete triggers, schedule_slot_revision_belongs(_insert) | 912 | agree |
 | identifiers are never reused | AUTOINCREMENT on platform_public_change; plain key on community_follow as the contrast | 601 | agree |
 | aggregate revision check | directory_mosque.revision | 500 | agree |
-| access decisions | the access tables, the launch policies of 0002, the policy loader and abac::decide_exec | 20 | agree |
+| access decisions | the access tables, the launch policies of 0002, the policy loader and abac::decide_exec | 25 | agree |
 | migrations through the migrator | allow-list, verified gate (admitted_exec), verified ledger (plan_exec), examples/later_features.sql | 135 | agree |
 
 ## Lifecycles
@@ -138,7 +138,7 @@ For each table with a `BEFORE UPDATE OF` trigger without WHEN, `UPDATE t SET c =
 
 | Table | Columns tried | Result |
 |---|---|---|
-| `access_action` | 4 | as listed |
+| `access_action` | 5 | as listed |
 | `access_attribute` | 6 | as listed |
 | `access_resource_attribute` | 12 | as listed |
 | `access_subject_attribute` | 11 | as listed |
@@ -237,6 +237,8 @@ T, F and N are the values TRUE, FALSE and NULL that a condition took in the test
 | platform_lifecycle_state | `platform_lifecycle_state_state_chars` | CHECK | 2 | `state NOT GLOB '*[^a-z0-9_]*'` | TF | rows 1 and 2 | impossible (proven) | impossible (proven) |
 | platform_lifecycle_state | `platform_lifecycle_state_initial_bool` | CHECK | 3 | `(is_initial) = (0)` | TF | rows 1 and 3 | impossible (proven) | impossible (proven) |
 | platform_lifecycle_state | `platform_lifecycle_state_initial_bool` | CHECK | 3 | `(is_initial) = (1)` | TF | rows 2 and 3 | impossible (proven) | impossible (proven) |
+| platform_lifecycle_state | `platform_lifecycle_state_final_bool` | CHECK | 3 | `(is_final) = (0)` | TF | rows 1 and 3 | impossible (proven) | impossible (proven) |
+| platform_lifecycle_state | `platform_lifecycle_state_final_bool` | CHECK | 3 | `(is_final) = (1)` | TF | rows 2 and 3 | impossible (proven) | impossible (proven) |
 | platform_lifecycle_state | `platform_lifecycle_state_label_not_blank` | CHECK | 2 | `length(trim(label)) > 0` | TF | rows 1 and 2 | impossible (proven) | impossible (proven) |
 | platform_lifecycle_state | `platform_lifecycle_state_one_initial_uq` | index WHERE | 2 | `is_initial = 1` | TF | rows 1 and 2 | impossible (proven) | impossible (proven) |
 | platform_lifecycle_state_label | `platform_lifecycle_state_label_label_not_blank` | CHECK | 2 | `length(trim(label)) > 0` | TF | rows 1 and 2 | impossible (proven) | impossible (proven) |
@@ -567,6 +569,8 @@ T, F and N are the values TRUE, FALSE and NULL that a condition took in the test
 | platform_schema_deprecation | `platform_schema_deprecation_deprecated_ms` | CHECK | 3 | `deprecated_at > 0` | TF | rows 3 and 1 | impossible (proven) | impossible (proven) |
 | access_resource_type | `access_resource_type_code_start` | CHECK | 2 | `code GLOB '[a-z]*'` | TF | rows 1 and 2 | impossible (proven) | impossible (proven) |
 | access_resource_type | `access_resource_type_code_chars` | CHECK | 2 | `code NOT GLOB '*[^a-z0-9_.]*'` | TF | rows 1 and 2 | impossible (proven) | impossible (proven) |
+| access_action | `access_action_account_required_bool` | CHECK | 4 | `(account_required) = (0)` | TFN | rows 1 and 3 | impossible (proven) | impossible (proven) |
+| access_action | `access_action_account_required_bool` | CHECK | 4 | `(account_required) = (1)` | TFN | rows 2 and 3 | impossible (proven) | impossible (proven) |
 | access_action | `access_action_code_start` | CHECK | 2 | `code GLOB '[a-z]*'` | TF | rows 1 and 2 | impossible (proven) | impossible (proven) |
 | access_action | `access_action_code_chars` | CHECK | 2 | `code NOT GLOB '*[^a-z0-9_.]*'` | TF | rows 1 and 2 | impossible (proven) | impossible (proven) |
 | access_action | `access_action_code_dotted` | CHECK | 2 | `code GLOB '*.*.*'` | TF | rows 1 and 2 | impossible (proven) | impossible (proven) |
@@ -721,6 +725,7 @@ T, F and N are the values TRUE, FALSE and NULL that a condition took in the test
 | access_resource_attribute | `access_resource_attribute_type_check` | trigger WHEN | 2 | `(SELECT value_type FROM access_attribute WHERE code = NEW.attribute) IS NOT typeof(NEW.value)` | TF | rows 2 and 1 | impossible (proven) | impossible (proven) |
 | access_policy_condition | `access_policy_condition_type_check` | trigger WHEN | 3 | `(SELECT count(*) FROM access_attribute AS a WHERE a.code = NEW.left_attribute
       AND NEW.right_value IS NOT NULL AND a.value_type IS NOT typeof(NEW.right_value)) = 1` | TF | rows 2 and 1 | impossible (proven) | impossible (proven) |
+| platform_lifecycle_transition | `platform_lifecycle_transition_from_final` | trigger WHEN | 3 | `(SELECT is_final FROM platform_lifecycle_state WHERE lifecycle = NEW.lifecycle AND state = NEW.from_state) = 1` | TFN | rows 1 and 2 | impossible (proven) | impossible (proven) |
 | directory_mosque | `directory_mosque_status_start` | trigger WHEN | 3 | `(SELECT is_initial FROM platform_lifecycle_state WHERE lifecycle = 'directory_mosque' AND state = NEW.status) = 0` | TFN | rows 2 and 1 | impossible (proven) | impossible (proven) |
 | directory_mosque | `directory_mosque_status_move` | trigger WHEN | 4 | `(SELECT count(*) FROM platform_lifecycle_state AS s WHERE s.lifecycle = 'directory_mosque' AND s.state = NEW.status
       AND s.state IS NOT OLD.status AND NOT EXISTS (SELECT 1 FROM platform_lifecycle_transition AS t

@@ -9,6 +9,8 @@ pub struct LoadedLifecycle {
     pub states: Vec<String>,
     /// Event names; index `e` is event `e` of `machine`.
     pub events: Vec<String>,
+    /// The stored `is_final` flag of each state, by index.
+    pub finals: Vec<bool>,
     pub machine: Machine,
 }
 

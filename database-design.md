@@ -160,6 +160,8 @@ The derived attributes and their queries (in `adapters/sqlite/src/access.rs`):
 
 - `steward_of_mosque`: `SELECT mosque_id FROM stewardship_grant WHERE actor_id = ? AND revoked_at IS NULL`.
 - `required_scope`: `SELECT scope FROM mcp_scope_action WHERE action = ? AND retired_at IS NULL`.
+- `account_required`: `SELECT account_required FROM access_action WHERE code = ?`. A NULL
+  leaves the attribute unknown.
 - `actor_kind`, `mosque_id`, `owner_actor_id`, `country_code`, `status`: read from the row the
   request is about (`identity_actor.kind`, and the resource's own columns).
 
@@ -179,8 +181,8 @@ mosque 2 for the same actor.
 **Change without a schema change.** A new attribute, action or policy is an INSERT. A policy is
 never updated: a new version is a new row, and the old one gets a row in
 `access_policy_retirement`. The definition of an attribute (`code`, `holder`, `value_type`,
-`source`) and of an action (`code`, `resource_type`) is fixed after insert by a trigger, because
-the type and kind triggers check stored values only when they are inserted.
+`source`) and of an action (`code`, `resource_type`, `account_required`) is fixed after insert
+by a trigger, because the type and kind triggers check stored values only when they are inserted.
 
 **What the theorems say** (`core/src/abac.rs`; `decide_exec` is proven equal to the rule):
 no policy means deny; a deny that applies wins over any permit; the order of the policies does
@@ -194,6 +196,12 @@ list query needs its own filter: the decision is per resource. No proof covers t
 
 The launch policies are in `0002_launch_access_policies.sql`, each traced to the rewrite spec.
 They need the owner's confirmation (section 13).
+
+**Defaults that fail closed.** The deny of suspended actors (policy 9) covers every action, with
+two conditions: `suspended present` and `account_required eq 1`. Only an action that says
+`account_required = 0` (today only the public read) is outside it. An action added later with no
+value is unknown, so the deny applies to it without any change to the policy; the runner checks
+this with two new actions. The MCP scope deny (policy 10) also covers every action.
 
 ## 6. MCP
 
@@ -432,9 +440,19 @@ lifecycle tables:
 - `{table}_{column}_move` (BEFORE UPDATE OF the column) refuses a move from one known state to
   another that is not a row of `platform_lifecycle_transition`.
 
-A state that is not known passes both and is refused by the column's CHECK. A state is final
-when no move leaves it; that is derived, never stored. The lifecycle tables are append-only, so a
-machine can grow (new states and moves by INSERT) and never lose a move.
+A state that is not known passes both and is refused by the column's CHECK.
+
+**Final states stay final.** A state is final when no move leaves it. The state row also carries
+`is_final`, and the trigger `platform_lifecycle_transition_from_final` refuses any new move out
+of a state flagged final, so one INSERT cannot reopen `mcp_task.completed`. `rcdc` checks, for
+every lifecycle, that the flag is set exactly on the states with no move out, and tries a new
+move out of every state: refused exactly for the final ones.
+
+**Lifecycle rows change only through migrations.** The lifecycle tables are append-only, so a
+machine can grow (new states and moves by INSERT) and never lose a move. The application must
+never write them; a new state or move is a migration that a person reviews, and the gate does not
+judge its rows (section 9). SQLite cannot stop a connection of the application from inserting a
+move between two states that are not final; the trigger above only keeps final states final.
 
 **The SCXML subset.** `<scxml>`, `<state>`, `<final>` and `<transition event target>`: no data
 model, no executable content, no parallel or history states. `verify` validates every file

@@ -85,6 +85,8 @@ A check is only as good as what it trusts. These are not verified here:
   on the schema reader, which the models of step 8 test but do not prove.
 - The `rcdc` runner and the `verify` program, which are ordinary Rust. The verdicts come from
   verified functions; the rows they judge come from the runner.
+- The parser's reading of a decision is checked against the engine only on the rows that ran.
+- The coupling lemmas assume that the engine's comparison is a total order.
 - The scan of step 1 matches text. A new escape hatch that Verus adds under another name would
   not be caught.
 - That the application calls the access decision for every command, gives it honest attributes,
@@ -99,16 +101,31 @@ inserts. A migration can insert a wrong policy, and the gate admits it. The laun
 
 ## RC/DC
 
-Reinforced condition/decision coverage was defined by S. A. Vilkomir and J. P. Bowen,
-"Reinforced Condition/Decision Coverage (RC/DC): A New Criterion for Software Testing", ZB 2002,
-Lecture Notes in Computer Science 2272, Springer. It adds to MC/DC that each condition must also
-be shown to vary while the decision keeps its value, once for each value.
+**Source.** S. A. Vilkomir and J. P. Bowen, "Reinforced Condition/Decision Coverage (RC/DC): A
+New Criterion for Software Testing", ZB 2002, Lecture Notes in Computer Science 2272, Springer,
+pages 291 to 308.
 
-Caveats of using it on a schema:
+**Provenance.** The text of the paper could not be fetched: Springer, ResearchGate, Semantic
+Scholar and the archive copies all refused. The definition used here comes from a search summary
+of the paper: RC/DC adds to MC/DC that each condition is shown to independently keep the
+decision's outcome, once for the outcome 0 and once for the outcome 1. Read the paper before
+relying on this project's reading of it.
 
-- SQL conditions have three values. A CHECK passes when its expression is NULL. The judge works
-  with TRUE, FALSE and NULL as three values; `RESULTS.md` reports how many conditions were also
-  seen as NULL, and a nullable column that was never NULL in a test row is a failure.
-- What counts as one condition is decided by the runner's parser, which is not verified.
-- The coverage is over the schema as built by the migrations, on one engine. It says nothing
-  about another engine.
+**This project's own reading**, not taken from the paper:
+
+- Conditions have three values: TRUE, FALSE and NULL.
+- The outcome of a CHECK is "the row is accepted", and a CHECK accepts a row when its expression
+  is NULL. The outcome of a partial index WHERE is "the row is in the index", and of a trigger
+  WHEN "the trigger fired".
+- A pair is a unique-cause pair: the two rows differ only in the one condition, which is TRUE in
+  one row and FALSE in the other.
+- `BETWEEN` is two conditions, and `IN (...)` is one condition for each member. The rules that
+  tie such conditions together (for example, `x = 'a'` and `x = 'b'` are never both TRUE) are
+  coupling rules, proven in the core.
+- A pair that no assignment of values to the conditions can form is reported as impossible, and
+  only the verified judge may say so.
+- What counts as one condition is decided by the runner's parser.
+
+**What RC/DC found here.** `IS NULL OR` guards in CHECKs were dead: a CHECK already accepts a
+NULL, so the guard never changed an outcome, and they were removed. It also showed how few keep
+pairs are possible, because most CHECKs hold one condition.

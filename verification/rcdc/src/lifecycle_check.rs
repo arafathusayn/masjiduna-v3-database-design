@@ -68,6 +68,12 @@ fn one_lifecycle(conn: &Connection, lc: &LoadedLifecycle) -> Result<(usize, usiz
     if !well_formed_exec(m) {
         return Err("the machine is not well formed".to_string());
     }
+    for s in 0..m.states {
+        if lc.finals[s] != is_final_exec(m, s) {
+            return Err(format!("state {}: is_final is {}, but the moves say {}", lc.states[s], lc.finals[s], is_final_exec(m, s)));
+        }
+    }
+    final_stays_final(conn, lc)?;
     let reach = reachable_exec(m);
     if let Some(s) = reach.iter().position(|r| !r) {
         return Err(format!("state {} cannot be reached from the initial state", lc.states[s]));
@@ -132,6 +138,28 @@ pub fn conformance(conn: &Connection) -> Result<Vec<Conformance>, String> {
         .iter()
         .map(|lc| Conformance { code: lc.code.clone(), states: lc.states.len(), moves: lc.machine.moves.len(), result: one_lifecycle(conn, lc) })
         .collect())
+}
+
+/// A new move out of each state, inserted into the lifecycle table: refused exactly when the
+/// state is flagged final. The insert is rolled back either way.
+fn final_stays_final(conn: &Connection, lc: &LoadedLifecycle) -> Result<(), String> {
+    const MESSAGE: &str = "no move leaves a final state";
+    for (s, from) in lc.states.iter().enumerate() {
+        let to = if s == lc.machine.initial { (s + 1) % lc.states.len() } else { lc.machine.initial };
+        conn.execute_batch("SAVEPOINT final_probe").map_err(e)?;
+        let r = conn.execute(
+            "INSERT INTO platform_lifecycle_transition (lifecycle, from_state, event, to_state) VALUES (?1, ?2, 'probe_new_move', ?3)",
+            rusqlite::params![lc.code, from, lc.states[to]],
+        );
+        conn.execute_batch("ROLLBACK TO final_probe; RELEASE final_probe").map_err(e)?;
+        match (lc.finals[s], r) {
+            (true, Err(x)) if x.to_string().contains(MESSAGE) => {}
+            (true, other) => return Err(format!("a new move out of final state {from} was not refused: {other:?}")),
+            (false, Ok(_)) => {}
+            (false, Err(x)) => return Err(format!("a new move out of state {from} was refused: {x}")),
+        }
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------------------
@@ -287,7 +315,7 @@ pub fn type_rules(conn: &Connection) -> Result<Vec<String>, String> {
                 problems.push(format!("{t}.{c} is not governed by a lifecycle"));
             }
             let mentions = |needle: &str| checks.iter().any(|d| d.expr.contains(needle));
-            let is_flag = c.starts_with("is_") || c.ends_with("_is_estimate") || c == "enabled" || c == "benefited_by_jamaat" || c == "all_actions";
+            let is_flag = c.starts_with("is_") || c.ends_with("_is_estimate") || c == "enabled" || c == "benefited_by_jamaat" || c == "all_actions" || c == "account_required";
             if is_flag && ty.eq_ignore_ascii_case("INTEGER") && !mentions(&format!("{c} IN (0, 1)")) {
                 problems.push(format!("{t}.{c} is a 0/1 column without an IN (0, 1) CHECK"));
             }

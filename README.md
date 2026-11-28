@@ -34,9 +34,9 @@ VERUS_HOME=<folder that holds the verus binary> cargo run --release -p masjiduna
 - The core and the ports depend on no SQLite crate.
 - 12 statecharts equal a fresh generation from the core, and 12 of 12 validate against the W3C
   SCXML 1.0 schema.
-- On SQLite 3.54.1 (bundled with `rusqlite` 0.43.0), over 100 tables, 184 indexes and 99
-  triggers: 418 decisions with 548 conditions, every condition meeting MC/DC and RC/DC (or proven
-  unable to form the pair), from 1303 test rows; 66 unconditional triggers fired; 13 verified
+- On SQLite 3.54.1 (bundled with `rusqlite` 0.43.0), over 100 tables, 184 indexes and 100
+  triggers: 421 decisions with 553 conditions, every condition meeting MC/DC and RC/DC (or proven
+  unable to form the pair), from 1313 test rows; 66 unconditional triggers fired; 13 verified
   models agree with the engine; `INSERT OR REPLACE` refused on 40 tables; 13 lifecycles conform
   and 12 agree in all six places; no type rule broken.
 
@@ -45,6 +45,9 @@ trusts and what it does not cover.
 
 ## Not checked
 
+- A proof covers the Rust model of a rule, not the SQL that states the rule or SQLite running
+  it. The SQL is tested against the model on the engine (RC/DC and the model comparisons); it is
+  not proven.
 - Only SQLite was run. The core and the ports name no engine, but another engine needs its own
   adapter and its own run (`database-design.md`, section 17).
 - The proofs cover the shape of a migration, not the rows it inserts.
@@ -53,5 +56,11 @@ trusts and what it does not cover.
 
 ## Requirements to build
 
-Rust (the toolchain that Verus names), Verus, and `xmllint`. The SQLite library is built from
-source by `rusqlite`.
+- Verus release `0.2026.11.22.1ce6a59` (commit `1ce6a59bd72713cf486a7660097fe5ac57519617`), from
+  `https://github.com/verus-lang/verus/releases/tag/release/0.2026.11.22.1ce6a59`. The file
+  used here was `verus-0.2026.11.22.1ce6a59-arm64-macos.zip`, SHA-256
+  `8efd216b6d104bfa4fe946373fe7d260ad0db613c2c71d074744f1c91eda1e4d`. Unzip it and set
+  `VERUS_HOME` to the folder that holds the `verus` binary.
+- The Rust toolchain that this Verus release names: `1.100.0`.
+- `xmllint` (libxml2).
+- The SQLite library is built from source by `rusqlite`.

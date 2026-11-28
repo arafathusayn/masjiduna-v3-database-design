@@ -62,10 +62,10 @@ CREATE INDEX giving_campaign_mosque_ix ON giving_campaign (mosque_id, status, id
 -- The new status column gets its lifecycle the way every status column does: rows in the
 -- lifecycle tables (INSERTs only) and the two lookup triggers on the new table.
 INSERT INTO platform_lifecycle (code, table_name, column_name) VALUES ('giving_campaign', 'giving_campaign', 'status');
-INSERT INTO platform_lifecycle_state (lifecycle, state, is_initial, label) VALUES
-  ('giving_campaign', 'draft', 1, 'Draft'),
-  ('giving_campaign', 'published', 0, 'Published'),
-  ('giving_campaign', 'closed', 0, 'Closed');
+INSERT INTO platform_lifecycle_state (lifecycle, state, is_initial, is_final, label) VALUES
+  ('giving_campaign', 'draft', 1, 0, 'Draft'),
+  ('giving_campaign', 'published', 0, 0, 'Published'),
+  ('giving_campaign', 'closed', 0, 1, 'Closed');
 INSERT INTO platform_lifecycle_transition (lifecycle, from_state, event, to_state) VALUES
   ('giving_campaign', 'draft', 'publish', 'published'),
   ('giving_campaign', 'published', 'close', 'closed');

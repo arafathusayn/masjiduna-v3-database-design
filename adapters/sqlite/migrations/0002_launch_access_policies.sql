@@ -74,20 +74,16 @@ INSERT INTO access_policy_action (policy_id, action) VALUES
 INSERT INTO access_policy_condition (policy_id, position, left_attribute, operator, right_value) VALUES
   (8, 0, 'platform_role', 'eq', 'super_admin');
 
--- 9. Spec 7.2: "A banned user cannot perform authenticated actions." Every action except the
---    public read. An unknown suspended attribute makes this deny apply.
-INSERT INTO access_policy (id, code, version, effect, description, created_at) VALUES
-  (9, 'suspended.deny', 1, 'deny', 'A suspended actor cannot perform authenticated actions.', 1764288000000);
-INSERT INTO access_policy_action (policy_id, action) VALUES
-  (9, 'identity.profile.update'), (9, 'community.follow.create'), (9, 'community.follow.delete'),
-  (9, 'community.review.create'), (9, 'community.review.update'), (9, 'directory.mosque.create'),
-  (9, 'directory.mosque.update_pending'), (9, 'media.asset.upload_draft'), (9, 'directory.mosque.update'),
-  (9, 'schedule.mosque_schedule.update'), (9, 'directory.mosque.read_private_contact'),
-  (9, 'directory.mosque.approve'), (9, 'community.review.approve'), (9, 'stewardship.grant.create'),
-  (9, 'stewardship.grant.revoke'), (9, 'season.season.update'), (9, 'stewardship.request.create'),
-  (9, 'community.event.create'), (9, 'community.event.update');
+-- 9. Spec 7.2: "A banned user cannot perform authenticated actions." It covers every action,
+--    so an action added later is covered without a change here. It stays out of the way only
+--    when the action's account_required is known to be 0 (the public read). An unknown
+--    suspended attribute or an unknown account_required makes this deny apply.
+INSERT INTO access_policy (id, code, version, effect, all_actions, description, created_at) VALUES
+  (9, 'suspended.deny', 1, 'deny', 1, 'A suspended actor cannot perform actions that need an account.', 1764288000000);
 INSERT INTO access_policy_condition (policy_id, position, left_attribute, operator) VALUES
   (9, 0, 'suspended', 'present');
+INSERT INTO access_policy_condition (policy_id, position, left_attribute, operator, right_value) VALUES
+  (9, 1, 'account_required', 'eq', 1);
 
 -- 10. Spec 13.3: "The effective permission is the token scope intersected with current domain
 --     permission." On the authenticated MCP channel, deny an action that no token scope covers.

@@ -79,15 +79,20 @@ CREATE TABLE platform_lifecycle (
 CREATE UNIQUE INDEX platform_lifecycle_column_uq ON platform_lifecycle (table_name, column_name);
 
 -- label is the English fallback; platform_lifecycle_state_label holds every other language.
+-- is_final marks a state that no move may ever leave: a transition from it is refused, so a
+-- final state stays final however the machine grows. rcdc checks that the flag is set exactly
+-- on the states that have no move out.
 CREATE TABLE platform_lifecycle_state (
   id          INTEGER PRIMARY KEY,
   lifecycle   TEXT    NOT NULL REFERENCES platform_lifecycle (code) ON DELETE RESTRICT,
   state       TEXT    NOT NULL,
   is_initial  INTEGER NOT NULL DEFAULT 0,
+  is_final    INTEGER NOT NULL DEFAULT 0,
   label       TEXT    NOT NULL,
   CONSTRAINT platform_lifecycle_state_state_start   CHECK (state GLOB '[a-z]*'),
   CONSTRAINT platform_lifecycle_state_state_chars   CHECK (state NOT GLOB '*[^a-z0-9_]*'),
   CONSTRAINT platform_lifecycle_state_initial_bool  CHECK (is_initial IN (0, 1)),
+  CONSTRAINT platform_lifecycle_state_final_bool    CHECK (is_final IN (0, 1)),
   CONSTRAINT platform_lifecycle_state_label_not_blank CHECK (length(trim(label)) > 0)
 ) STRICT;
 CREATE UNIQUE INDEX platform_lifecycle_state_uq ON platform_lifecycle_state (lifecycle, state);
@@ -1073,6 +1078,8 @@ CREATE TABLE access_action (
   resource_type  TEXT    NOT NULL REFERENCES access_resource_type (code) ON DELETE RESTRICT,
   label          TEXT    NOT NULL,
   retired_at     INTEGER,
+  account_required INTEGER,
+  CONSTRAINT access_action_account_required_bool CHECK (account_required IN (0, 1)),
   CONSTRAINT access_action_code_start  CHECK (code GLOB '[a-z]*'),
   CONSTRAINT access_action_code_chars  CHECK (code NOT GLOB '*[^a-z0-9_.]*'),
   CONSTRAINT access_action_code_dotted CHECK (code GLOB '*.*.*')
@@ -1560,7 +1567,7 @@ BEGIN SELECT RAISE(ABORT, 'access_attribute rows are never deleted; set retired_
 CREATE TRIGGER access_attribute_fixed BEFORE UPDATE OF code, holder, value_type, source ON access_attribute
 BEGIN SELECT RAISE(ABORT, 'only label and retired_at of access_attribute may change'); END;
 
-CREATE TRIGGER access_action_fixed BEFORE UPDATE OF code, resource_type ON access_action
+CREATE TRIGGER access_action_fixed BEFORE UPDATE OF code, resource_type, account_required ON access_action
 BEGIN SELECT RAISE(ABORT, 'only label and retired_at of access_action may change'); END;
 
 CREATE TRIGGER access_subject_attribute_no_delete BEFORE DELETE ON access_subject_attribute
@@ -1667,6 +1674,11 @@ CREATE TRIGGER platform_lifecycle_transition_no_update BEFORE UPDATE ON platform
 BEGIN SELECT RAISE(ABORT, 'platform_lifecycle_transition rows are permanent'); END;
 CREATE TRIGGER platform_lifecycle_transition_no_delete BEFORE DELETE ON platform_lifecycle_transition
 BEGIN SELECT RAISE(ABORT, 'platform_lifecycle_transition rows are permanent'); END;
+
+-- No move leaves a final state, now or after any later INSERT.
+CREATE TRIGGER platform_lifecycle_transition_from_final BEFORE INSERT ON platform_lifecycle_transition
+WHEN (SELECT is_final FROM platform_lifecycle_state WHERE lifecycle = NEW.lifecycle AND state = NEW.from_state) = 1
+BEGIN SELECT RAISE(ABORT, 'platform_lifecycle_transition: no move leaves a final state'); END;
 
 CREATE TRIGGER directory_mosque_status_start BEFORE INSERT ON directory_mosque
 WHEN (SELECT is_initial FROM platform_lifecycle_state WHERE lifecycle = 'directory_mosque' AND state = NEW.status) = 0
@@ -2008,40 +2020,42 @@ INSERT INTO access_resource_type (code, label) VALUES
   ('community.event', 'Event'),
   ('media.asset', 'Media asset');
 
-INSERT INTO access_action (code, resource_type, label) VALUES
+-- account_required: 0 for an action that needs no account, 1 for one that does. A NULL is
+-- unknown, and the deny of suspended actors (policy 9 of 0002) then applies to it.
+INSERT INTO access_action (code, resource_type, label, account_required) VALUES
   -- Spec 7.2, "Read published public data".
-  ('directory.mosque.read_public', 'directory.mosque', 'Read published public data'),
+  ('directory.mosque.read_public', 'directory.mosque', 'Read published public data', 0),
   -- Spec 7.2, "Change a profile".
-  ('identity.profile.update', 'identity.profile', 'Change a profile'),
+  ('identity.profile.update', 'identity.profile', 'Change a profile', 1),
   -- Spec 7.2, "Follow a mosque"; following and unfollowing.
-  ('community.follow.create', 'community.follow', 'Follow a mosque'),
-  ('community.follow.delete', 'community.follow', 'Stop following a mosque'),
+  ('community.follow.create', 'community.follow', 'Follow a mosque', 1),
+  ('community.follow.delete', 'community.follow', 'Stop following a mosque', 1),
   -- Spec 7.2, "Create or edit a review".
-  ('community.review.create', 'community.review', 'Create a review'),
-  ('community.review.update', 'community.review', 'Edit a review'),
+  ('community.review.create', 'community.review', 'Create a review', 1),
+  ('community.review.update', 'community.review', 'Edit a review', 1),
   -- Spec 7.2, "Create a pending mosque" and "Edit an owned pending mosque".
-  ('directory.mosque.create', 'directory.mosque', 'Create a pending mosque'),
-  ('directory.mosque.update_pending', 'directory.mosque', 'Edit a pending mosque'),
+  ('directory.mosque.create', 'directory.mosque', 'Create a pending mosque', 1),
+  ('directory.mosque.update_pending', 'directory.mosque', 'Edit a pending mosque', 1),
   -- Spec 7.2, "Upload draft media". The resource is the mosque the media belongs to.
-  ('media.asset.upload_draft', 'directory.mosque', 'Upload draft media'),
+  ('media.asset.upload_draft', 'directory.mosque', 'Upload draft media', 1),
   -- Spec 7.2, "Edit an approved mosque or schedule".
-  ('directory.mosque.update', 'directory.mosque', 'Edit an approved mosque'),
-  ('schedule.mosque_schedule.update', 'directory.mosque', 'Edit a mosque schedule'),
+  ('directory.mosque.update', 'directory.mosque', 'Edit an approved mosque', 1),
+  ('schedule.mosque_schedule.update', 'directory.mosque', 'Edit a mosque schedule', 1),
   -- Spec 7.2, "Read private mosque contacts"; spec 7.2 also keeps staff telephone numbers private.
-  ('directory.mosque.read_private_contact', 'directory.mosque', 'Read private mosque contacts'),
+  ('directory.mosque.read_private_contact', 'directory.mosque', 'Read private mosque contacts', 1),
   -- Spec 7.2, "Approve a mosque or review".
-  ('directory.mosque.approve', 'directory.mosque', 'Approve a mosque'),
-  ('community.review.approve', 'community.review', 'Approve a review'),
+  ('directory.mosque.approve', 'directory.mosque', 'Approve a mosque', 1),
+  ('community.review.approve', 'community.review', 'Approve a review', 1),
   -- Spec 7.2, "Grant or remove stewardship"; spec 8.1, approving a request creates the grant.
-  ('stewardship.grant.create', 'stewardship.grant', 'Grant stewardship'),
-  ('stewardship.grant.revoke', 'stewardship.grant', 'Remove stewardship'),
+  ('stewardship.grant.create', 'stewardship.grant', 'Grant stewardship', 1),
+  ('stewardship.grant.revoke', 'stewardship.grant', 'Remove stewardship', 1),
   -- Spec 7.2, "Change season settings".
-  ('season.season.update', 'season.season', 'Change season settings'),
+  ('season.season.update', 'season.season', 'Change season settings', 1),
   -- Spec 7.1 and 8.1 name stewardship requests; the 7.2 matrix does not permit them.
-  ('stewardship.request.create', 'stewardship.request', 'Request stewardship'),
+  ('stewardship.request.create', 'stewardship.request', 'Request stewardship', 1),
   -- Spec 14 names steward editing of events; the 7.2 matrix does not permit it.
-  ('community.event.create', 'community.event', 'Create an event'),
-  ('community.event.update', 'community.event', 'Edit an event');
+  ('community.event.create', 'community.event', 'Create an event', 1),
+  ('community.event.update', 'community.event', 'Edit an event', 1);
 
 INSERT INTO access_attribute (code, holder, value_type, source, label) VALUES
   ('actor_id',          'subject',     'text',    'supplied', 'Actor'),
@@ -2055,6 +2069,7 @@ INSERT INTO access_attribute (code, holder, value_type, source, label) VALUES
   ('country_code',      'resource',    'text',    'derived',  'Country'),
   ('status',            'resource',    'text',    'derived',  'Status'),
   ('required_scope',    'action',      'text',    'derived',  'Required scope'),
+  ('account_required',  'action',      'integer', 'derived',  'Account required'),
   ('channel',           'environment', 'text',    'supplied', 'Channel'),
   ('now_ms',            'environment', 'integer', 'supplied', 'Time'),
   ('token_scope',       'environment', 'text',    'supplied', 'Token scope'),
@@ -2089,53 +2104,53 @@ INSERT INTO platform_lifecycle (code, table_name, column_name) VALUES
   ('platform_event_delivery', 'platform_event_delivery', 'status'),
   ('mcp_input_request', 'mcp_input_request', 'status'),
   ('mcp_task', 'mcp_task', 'status');
-INSERT INTO platform_lifecycle_state (id, lifecycle, state, is_initial, label) VALUES
-  (1, 'directory_mosque', 'pending', 1, 'Pending'),
-  (2, 'directory_mosque', 'published', 0, 'Published'),
-  (3, 'directory_mosque', 'rejected', 0, 'Rejected'),
-  (4, 'directory_mosque', 'suppressed', 0, 'Suppressed'),
-  (5, 'directory_mosque', 'removed', 0, 'Removed'),
-  (6, 'media_asset', 'pending', 1, 'Pending'),
-  (7, 'media_asset', 'processing', 0, 'Processing'),
-  (8, 'media_asset', 'ready', 0, 'Ready'),
-  (9, 'media_asset', 'failed', 0, 'Failed'),
-  (10, 'media_job', 'queued', 1, 'Queued'),
-  (11, 'media_job', 'leased', 0, 'Leased'),
-  (12, 'media_job', 'done', 0, 'Done'),
-  (13, 'media_job', 'failed', 0, 'Failed'),
-  (14, 'directory_mosque_media', 'draft', 1, 'Draft'),
-  (15, 'directory_mosque_media', 'published', 0, 'Published'),
-  (16, 'directory_mosque_media', 'removed', 0, 'Removed'),
-  (17, 'schedule_slot', 'active', 1, 'Active'),
-  (18, 'schedule_slot', 'cancelled', 0, 'Cancelled'),
-  (19, 'season_program', 'unconfirmed', 1, 'Unconfirmed'),
-  (20, 'season_program', 'confirmed', 0, 'Confirmed'),
-  (21, 'season_program', 'withdrawn', 0, 'Withdrawn'),
-  (22, 'stewardship_request', 'pending', 1, 'Pending'),
-  (23, 'stewardship_request', 'approved', 0, 'Approved'),
-  (24, 'stewardship_request', 'rejected', 0, 'Rejected'),
-  (25, 'stewardship_request', 'withdrawn', 0, 'Withdrawn'),
-  (26, 'community_review', 'pending', 1, 'Pending'),
-  (27, 'community_review', 'published', 0, 'Published'),
-  (28, 'community_review', 'rejected', 0, 'Rejected'),
-  (29, 'community_review', 'removed', 0, 'Removed'),
-  (30, 'community_event', 'published', 1, 'Published'),
-  (31, 'community_event', 'cancelled', 0, 'Cancelled'),
-  (32, 'community_event', 'removed', 0, 'Removed'),
-  (33, 'platform_event_delivery', 'pending', 1, 'Pending'),
-  (34, 'platform_event_delivery', 'leased', 0, 'Leased'),
-  (35, 'platform_event_delivery', 'done', 0, 'Done'),
-  (36, 'platform_event_delivery', 'dead', 0, 'Dead'),
-  (37, 'mcp_input_request', 'pending', 1, 'Pending'),
-  (38, 'mcp_input_request', 'accepted', 0, 'Accepted'),
-  (39, 'mcp_input_request', 'declined', 0, 'Declined'),
-  (40, 'mcp_input_request', 'cancelled', 0, 'Cancelled'),
-  (41, 'mcp_input_request', 'expired', 0, 'Expired'),
-  (42, 'mcp_task', 'working', 1, 'Working'),
-  (43, 'mcp_task', 'input_required', 0, 'Input required'),
-  (44, 'mcp_task', 'completed', 0, 'Completed'),
-  (45, 'mcp_task', 'failed', 0, 'Failed'),
-  (46, 'mcp_task', 'cancelled', 0, 'Cancelled');
+INSERT INTO platform_lifecycle_state (id, lifecycle, state, is_initial, is_final, label) VALUES
+  (1, 'directory_mosque', 'pending', 1, 0, 'Pending'),
+  (2, 'directory_mosque', 'published', 0, 0, 'Published'),
+  (3, 'directory_mosque', 'rejected', 0, 1, 'Rejected'),
+  (4, 'directory_mosque', 'suppressed', 0, 0, 'Suppressed'),
+  (5, 'directory_mosque', 'removed', 0, 1, 'Removed'),
+  (6, 'media_asset', 'pending', 1, 0, 'Pending'),
+  (7, 'media_asset', 'processing', 0, 0, 'Processing'),
+  (8, 'media_asset', 'ready', 0, 1, 'Ready'),
+  (9, 'media_asset', 'failed', 0, 1, 'Failed'),
+  (10, 'media_job', 'queued', 1, 0, 'Queued'),
+  (11, 'media_job', 'leased', 0, 0, 'Leased'),
+  (12, 'media_job', 'done', 0, 1, 'Done'),
+  (13, 'media_job', 'failed', 0, 1, 'Failed'),
+  (14, 'directory_mosque_media', 'draft', 1, 0, 'Draft'),
+  (15, 'directory_mosque_media', 'published', 0, 0, 'Published'),
+  (16, 'directory_mosque_media', 'removed', 0, 1, 'Removed'),
+  (17, 'schedule_slot', 'active', 1, 0, 'Active'),
+  (18, 'schedule_slot', 'cancelled', 0, 1, 'Cancelled'),
+  (19, 'season_program', 'unconfirmed', 1, 0, 'Unconfirmed'),
+  (20, 'season_program', 'confirmed', 0, 0, 'Confirmed'),
+  (21, 'season_program', 'withdrawn', 0, 1, 'Withdrawn'),
+  (22, 'stewardship_request', 'pending', 1, 0, 'Pending'),
+  (23, 'stewardship_request', 'approved', 0, 1, 'Approved'),
+  (24, 'stewardship_request', 'rejected', 0, 1, 'Rejected'),
+  (25, 'stewardship_request', 'withdrawn', 0, 1, 'Withdrawn'),
+  (26, 'community_review', 'pending', 1, 0, 'Pending'),
+  (27, 'community_review', 'published', 0, 0, 'Published'),
+  (28, 'community_review', 'rejected', 0, 1, 'Rejected'),
+  (29, 'community_review', 'removed', 0, 1, 'Removed'),
+  (30, 'community_event', 'published', 1, 0, 'Published'),
+  (31, 'community_event', 'cancelled', 0, 0, 'Cancelled'),
+  (32, 'community_event', 'removed', 0, 1, 'Removed'),
+  (33, 'platform_event_delivery', 'pending', 1, 0, 'Pending'),
+  (34, 'platform_event_delivery', 'leased', 0, 0, 'Leased'),
+  (35, 'platform_event_delivery', 'done', 0, 1, 'Done'),
+  (36, 'platform_event_delivery', 'dead', 0, 0, 'Dead'),
+  (37, 'mcp_input_request', 'pending', 1, 0, 'Pending'),
+  (38, 'mcp_input_request', 'accepted', 0, 1, 'Accepted'),
+  (39, 'mcp_input_request', 'declined', 0, 1, 'Declined'),
+  (40, 'mcp_input_request', 'cancelled', 0, 1, 'Cancelled'),
+  (41, 'mcp_input_request', 'expired', 0, 1, 'Expired'),
+  (42, 'mcp_task', 'working', 1, 0, 'Working'),
+  (43, 'mcp_task', 'input_required', 0, 0, 'Input required'),
+  (44, 'mcp_task', 'completed', 0, 1, 'Completed'),
+  (45, 'mcp_task', 'failed', 0, 1, 'Failed'),
+  (46, 'mcp_task', 'cancelled', 0, 1, 'Cancelled');
 INSERT INTO platform_lifecycle_transition (lifecycle, from_state, event, to_state) VALUES
   ('directory_mosque', 'pending', 'approve', 'published'),
   ('directory_mosque', 'pending', 'reject', 'rejected'),

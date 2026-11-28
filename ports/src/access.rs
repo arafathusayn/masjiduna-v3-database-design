@@ -89,8 +89,9 @@ pub trait PolicySource {
     fn assigned_subject(&mut self, actor: &ActorId, now: i64, facts: &mut Facts) -> Result<(), String>;
     /// steward_of_mosque: the mosques of the actor's grants that are not revoked.
     fn steward_of(&mut self, actor: &ActorId, facts: &mut Facts) -> Result<(), String>;
-    /// required_scope: the token scopes that cover the action.
-    fn required_scope(&mut self, action: &str, facts: &mut Facts) -> Result<(), String>;
+    /// The derived attributes of the action: required_scope (the token scopes that cover it)
+    /// and account_required (left unknown when the action does not say).
+    fn action_attributes(&mut self, action: &str, facts: &mut Facts) -> Result<(), String>;
 }
 
 /// The decision, with the id of the deciding policy.

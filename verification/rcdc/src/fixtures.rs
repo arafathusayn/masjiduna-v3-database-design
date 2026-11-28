@@ -321,6 +321,12 @@ pub fn explicit(name: &str) -> Option<Spec> {
             "old_status='draft', status='published' ;; old_status='closed', status='draft' ;; \
              old_status='draft', status='draft' ;; old_status='draft', status='zz_unknown'",
         ),
+        // A move out of a final state, out of a state that is not final, and out of no state.
+        "platform_lifecycle_transition_from_final" => Rows(
+            "lifecycle='mcp_task', from_state='completed', to_state='working' ;; \
+             lifecycle='mcp_task', from_state='working', to_state='completed' ;; \
+             lifecycle='mcp_task', from_state='nosuch', to_state='working'",
+        ),
         "access_policy_condition_type_check" => Rows(
             "operator='eq', right_value=1 ;; operator='eq', right_value='x' ;; operator='present'",
         ),

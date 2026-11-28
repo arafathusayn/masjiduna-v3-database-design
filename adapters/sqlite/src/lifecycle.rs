@@ -20,10 +20,12 @@ pub fn load(conn: &Connection) -> Result<Vec<LoadedLifecycle>, String> {
         stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map_err(e)?.collect::<Result<_, _>>().map_err(e)?;
     let mut out = Vec::new();
     for (code, table, column) in heads {
-        let mut st = conn.prepare("SELECT state, is_initial FROM platform_lifecycle_state WHERE lifecycle = ?1 ORDER BY id").map_err(e)?;
-        let rows: Vec<(String, i64)> = st.query_map([&code], |r| Ok((r.get(0)?, r.get(1)?))).map_err(e)?.collect::<Result<_, _>>().map_err(e)?;
-        let states: Vec<String> = rows.iter().map(|(s, _)| s.clone()).collect();
-        let initials: Vec<usize> = rows.iter().enumerate().filter(|(_, (_, i))| *i == 1).map(|(k, _)| k).collect();
+        let mut st = conn.prepare("SELECT state, is_initial, is_final FROM platform_lifecycle_state WHERE lifecycle = ?1 ORDER BY id").map_err(e)?;
+        let rows: Vec<(String, i64, i64)> =
+            st.query_map([&code], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map_err(e)?.collect::<Result<_, _>>().map_err(e)?;
+        let states: Vec<String> = rows.iter().map(|(s, _, _)| s.clone()).collect();
+        let finals: Vec<bool> = rows.iter().map(|(_, _, f)| *f == 1).collect();
+        let initials: Vec<usize> = rows.iter().enumerate().filter(|(_, (_, i, _))| *i == 1).map(|(k, _)| k).collect();
         let initial = match initials.as_slice() {
             [one] => *one,
             _ => return Err(format!("lifecycle {code} has {} initial states, not one", initials.len())),
@@ -53,6 +55,7 @@ pub fn load(conn: &Connection) -> Result<Vec<LoadedLifecycle>, String> {
             machine: Machine { states: states.len(), initial, moves: list },
             states,
             events,
+            finals,
         });
     }
     Ok(out)
