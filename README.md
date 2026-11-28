@@ -48,8 +48,10 @@ trusts and what it does not cover.
 - A proof covers the Rust model of a rule, not the SQL that states the rule or SQLite running
   it. The SQL is tested against the model on the engine (RC/DC and the model comparisons); it is
   not proven.
-- Only SQLite was run. The core and the ports name no engine, but another engine needs its own
-  adapter and its own run (`database-design.md`, section 17).
+- Every check ran on SQLite, and on no other database. The verified core and the ports do not
+  depend on any database, so the design can move to another one. That database would still need
+  its own adapter, tested the same way, before anything is known about it
+  (`database-design.md`, section 17).
 - The proofs cover the shape of a migration, not the rows it inserts.
 - That the application calls the access decision for every command, with honest attributes.
 - The open decisions in `database-design.md`, section 13, need the owner.

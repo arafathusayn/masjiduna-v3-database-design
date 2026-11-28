@@ -37,7 +37,7 @@ What each requirement became, and its limit:
 - 13: every status column is governed by a lifecycle that is data, an SCXML file and a verified
   machine (section 15). "100% coverage" has the exact meaning given there; path coverage of a
   machine with a loop is infinite and is not claimed.
-- 14 and 15: section 16 and section 17. Only SQLite was run.
+- 14 and 15: section 16 and section 17. Every check ran on SQLite, and on no other database.
 
 ## 2. Context map
 
@@ -815,11 +815,12 @@ is the checking tools. Every arrow points inward, toward the core.
 
 ## 17. Portability
 
-"Not married to SQLite" means this, and only this: the core and the ports name no engine, and
-the migration flow and the access decision are written once against the ports. A second engine
-needs its own adapter: its schema SQL, a reader of its catalogue for the gate, its text check in
-place of the allow-list, its triggers, and its own RC/DC run. **Only SQLite was run.** Nothing in
-the table below was run.
+"Not married to SQLite" means this, and only this: the core and the ports do not depend on any
+database, and the migration flow and the access decision are written once against the ports. A
+second engine needs its own adapter: its schema SQL, a reader of its catalogue for the gate, its
+text check in place of the allow-list, its triggers, and its own RC/DC run. **Every check ran on
+SQLite, and on no other database.** The table below is a guide for that work; none of it was
+tried.
 
 | SQLite construct used | PostgreSQL equivalent (not run) |
 |---|---|
