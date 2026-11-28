@@ -73,3 +73,9 @@ trusts and what it does not cover.
 - The Rust toolchain that this Verus release names: `1.100.0`.
 - `xmllint` (libxml2).
 - The SQLite library is built from source by `rusqlite`.
+
+## Licence
+
+Copyright (C) 2026 arafathusayn.
+Licensed under the GNU Affero General Public License, version 3 only (`AGPL-3.0-only`). See [`LICENSE`](LICENSE). This covers the generated statecharts too.
+[`verification/w3c-scxml/`](verification/w3c-scxml/) is excluded: it holds W3C's schema files under W3C's own licence.

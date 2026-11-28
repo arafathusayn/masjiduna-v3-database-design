@@ -3,6 +3,7 @@ name = "masjiduna_verify"
 version = "0.1.0"
 edition = "2021"
 description = "Runs every check of the Masjiduna design in order, and generates the SCXML statecharts from the verified core"
+license = "AGPL-3.0-only"
 
 [lib]
 path = "src/lib.rs"
