@@ -41,7 +41,7 @@ What each requirement became, and its limit:
 
 ## 2. Context map
 
-Ten bounded contexts own the tables; the table name starts with the context. `search` is a
+Eleven bounded contexts own the tables; the table name starts with the context. `search` is a
 projection in its own database file (`adapters/sqlite/projections.sql`).
 
 ```mermaid
@@ -56,6 +56,7 @@ flowchart LR
   season["season<br>Ramadan programs"]:::yellow
   stewardship["stewardship<br>requests and grants"]:::green
   community["community<br>follows, reviews, events"]:::green
+  reminder["reminder<br>jamaat alarms<br>(proposal)"]:::green
   platform["platform<br>languages, lifecycles,<br>events, ledger"]:::grey
   search["search<br>projection"]:::indigo
   access -->|"decides for"| directory
@@ -66,6 +67,7 @@ flowchart LR
   directory -->|"owns"| season
   directory -->|"shows"| media
   community -->|"points at"| directory
+  reminder -->|"plans from"| schedule
   directory -.->|"rebuilt from"| search
   classDef blue fill:#dbeafe,stroke:#2563eb,color:#1e3a8a
   classDef purple fill:#f3e8ff,stroke:#9333ea,color:#581c87
@@ -282,6 +284,9 @@ Every bound in the schema, and where it comes from:
 | 1 to 64 | phone numbers | judgement call: room for extensions and formatting |
 | 1 to 255 | slug, idempotency key | judgement call |
 | 1 to 100 | rakats | judgement call |
+| offsets within 1,048,576 s; instants within 17,592,186,044,416,000 ms; whole seconds | `platform_time_zone_period` (proposal) | the bounds of the verified model (`zone.rs`), which keep its sums inside 64 bits; real offsets are within 26 hours |
+| periods stored to 2101-01-01 | `platform_time_zone_period` (proposal) | a horizon: plans and notices are exact before it (`jamaat-alarms.md`) |
+| lead at most 60 minutes, plan at most 60 days | `ports::reminder` (`MAX_LEAD_S`, `MAX_PLAN_DAYS`), not the schema | the server's deadlines are taken with these, so a phone beyond them is not protected; interim, open decision O9 of `jamaat-alarms.md` |
 
 Every text that a person types is only required to be not blank.
 
@@ -374,6 +379,12 @@ runs `PRAGMA optimize` on a schedule so the planner has statistics.
   response status and body, and an expiry, so a retried command returns the first answer.
 - **Audit.** `platform_audit_log` is permanent and written in the same transaction as the change.
   It holds no profile content, so erasing an account never needs to change it.
+- **Jamaat alarms (a proposal, `examples/jamaat_reminders.sql`, not in the launch schema).** The
+  schedule context writes `schedule.revised` and `schedule.cancelled`
+  with each change; the `reminder` consumer plans the mosque's alarms before and after, keeps the
+  verified deadline in `reminder_notice`, and sends one notice to the mosque's push topic. The
+  alarms themselves are planned and rung on the phone. `jamaat-alarms.md` has the rules, the
+  evidence and what stays outside the schema.
 - **Search.** `adapters/sqlite/projections.sql` builds an FTS5 index in its own file
   (`search.db`). It is rebuilt from the directory tables, reads no `_private` table, and decides
   nothing. Because it is a separate file, the migrator and its gate never see it.
@@ -488,6 +499,11 @@ Each item needs the owner. None is settled by this design.
 14. **Retention and erasure technique.** The retention period of each table, by default and for
    each jurisdiction whose law differs (`privacy_retention` has no values yet); erasure by ledger replay, as built, or by per-actor keys; what to keep
    after erasure and on what ground.
+15. **Jamaat alarms.** Whether to adopt the proposal `examples/jamaat_reminders.sql`, and open
+   decisions O1 to O9 of `jamaat-alarms.md`: which end date and which
+   cancellation of a slot count (the schema accepts two that disagree), Jummah and Friday,
+   estimated start dates, unconfirmed dates, the meaning of `published_identity`, one ring per
+   person or per device, and web-only listeners.
 
 ## 14. Verification
 
@@ -852,8 +868,8 @@ is the checking tools. Every arrow points inward, toward the core.
 | Crate | Folder | Holds | May depend on |
 |---|---|---|---|
 | `masjiduna_core` | `core/` | every rule that Verus proves, all inside `verus! { }` | `vstd` only |
-| `masjiduna_ports` | `ports/` | the traits (schema catalogue, migration ledger, migration engine, policy source, lifecycle source, clock), the typed ids, the migration flow and the request builder of the access decision | the core |
-| `masjiduna_sqlite` | `adapters/sqlite/` | the migrations, the allow-list, the schema reader, the connection opener, and the SQLite implementation of every port | core, ports, `rusqlite`, `sha2` |
+| `masjiduna_ports` | `ports/` | the traits (schema catalogue, migration ledger, migration engine, policy source, lifecycle source, schedule source, zone source, clock), the typed ids, the migration flow, the alarm plan and notice deadline flows, and the request builder of the access decision | the core |
+| `masjiduna_sqlite` | `adapters/sqlite/` | the migrations, the allow-list, the schema reader, the connection opener, and the SQLite implementation of every port | core, ports, `rusqlite`, `sha2`, `jiff` (reads the tz database for the zone loader) |
 | `masjiduna_rcdc` | `verification/rcdc/` | the RC/DC runner and the model comparisons | all of the above |
 | `masjiduna_verify` | `verification/verify/` | the `verify` and `statecharts` programs | the core |
 

@@ -159,6 +159,10 @@ pub fn template(table: &str) -> Option<&'static str> {
         "privacy_breach" => "id={UUID}; status='detected'; detected_at=1000; updated_at=1000",
         "privacy_breach_text" => "breach_id={UUID}; description='d'",
         "mcp_client_profile" => "client={CLIENT}; name='Client'; metadata_json='{}'",
+        // Tables of examples/jamaat_reminders.sql (the jamaat alarms proposal).
+        "platform_time_zone" => "name='Zz/Probe'; tz_version='2026f'; created_at=1000",
+        "platform_time_zone_period" => "id=9001; zone='Zz/Probe'; tz_version='2026f'; starts_at=1000000; ends_at=2000000; offset_s=3600; since=1000",
+        "reminder_notice" => "event_position=1; mosque_id={MOSQUE}; first_day='2026-03-10'; last_day='2026-03-20'; changed=1; deadline_at=1000; tz_version='2026f'; created_at=1000",
         // Tables of examples/later_features.sql.
         "directory_mosque_link" => "id=1; mosque_id={MOSQUE}; kind='website'; url='https://example.org'; created_at=1000",
         "directory_mosque_capacity" => "mosque_id={MOSQUE}; capacity=100; updated_at=1000",
@@ -179,6 +183,11 @@ pub fn setup(table: &str) -> &'static [&'static str] {
     match table {
         // The slot's INSERT trigger needs the revision that the slot points to.
         "schedule_slot" => &["INSERT INTO schedule_revision (id, slot_id, recorded_at) VALUES ({current_revision_id}, {id}, 1000)"],
+        // A period belongs to a known zone; a notice to an event.
+        "platform_time_zone_period" => &["INSERT INTO platform_time_zone (name, tz_version, created_at) VALUES ('Zz/Probe', '2026f', 1000)"],
+        "reminder_notice" => &[
+            "INSERT INTO platform_domain_event (position, id, aggregate_type, aggregate_id, sequence, type, payload, occurred_at) VALUES (1, {UUID2}, 'schedule', {MOSQUE}, 1, 'schedule.revised', '{}', 1000)",
+        ],
         // A lawful basis is the owner's to seed, so the test adds one.
         "privacy_processing_record" => &["INSERT INTO privacy_lawful_basis (code, label) VALUES ('zz_probe', 'Probe')"],
         // The token and the grant scope live where the grant's actor lives.
@@ -386,6 +395,27 @@ pub fn explicit(name: &str) -> Option<Spec> {
             Product("$=[NULL|5000]")
         }
         "privacy_consent_one_active_uq" => Product("$=[NULL|5000]"),
+        // Migration 0003 (jamaat reminders).
+        "platform_time_zone_name_chars" => Product("$=['America/Argentina/Buenos_Aires'|'Asia Dhaka']"),
+        "platform_time_zone_version_format" | "platform_time_zone_period_version_format" | "reminder_notice_version_format" => {
+            Product("$=['2026f'|'26f']")
+        }
+        "platform_time_zone_period_starts_whole_s" => Product("$=[1000000|1000001]"),
+        "platform_time_zone_period_ends_whole_s" => Product("$=[2000000|2000001]"),
+        "platform_time_zone_period_starts_range" => Rows(
+            "starts_at=-17592186044417000 ;; starts_at=-17592186044416000 ;; starts_at=17592186044416000, ends_at=NULL ;; starts_at=17592186044417000, ends_at=NULL ;; starts_at=NULL",
+        ),
+        "platform_time_zone_period_ends_range" => Rows(
+            "ends_at=-17592186044417000, starts_at=NULL ;; ends_at=-17592186044416000, starts_at=NULL ;; ends_at=17592186044416000 ;; ends_at=17592186044417000 ;; ends_at=NULL",
+        ),
+        "platform_time_zone_period_ends_after" => {
+            Rows("starts_at=1000000, ends_at=1000000 ;; starts_at=1000000, ends_at=2000000 ;; starts_at=NULL ;; ends_at=NULL")
+        }
+        "platform_time_zone_period_current_uq" => Product("$=[NULL|5000]"),
+        "platform_time_zone_period_first_uq" => Product("starts_at=[NULL|1000000]; until=[NULL|5000]"),
+        "reminder_notice_changed_min" => Rows("changed=-1 ;; changed=0, deadline_at=NULL ;; changed=1"),
+        "reminder_notice_deadline_known" => Product("changed=[0|1]; deadline_at=[NULL|1000]"),
+        "reminder_notice_deadline_ix" => Rows("deadline_at=1000 ;; deadline_at=NULL, changed=0"),
         "privacy_request_status_closed" => Rows(
             "status='received' ;; status='verified' ;; status='in_progress' ;; status='completed' ;; status='withdrawn' ;; \
              status='refused', refusal_ground='zz_probe' ;; status='zz'",

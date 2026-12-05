@@ -11,6 +11,8 @@
 //! `judge` in the `masjiduna_core` crate, and every model prediction from a verified function.
 #![forbid(unsafe_code)]
 
+mod alarms;
+mod capacity;
 mod cells;
 mod decisions;
 mod diagrams;
@@ -34,12 +36,20 @@ use std::fmt::Write as _;
 /// The exact rusqlite version. The workspace pins it with `=`, so this is the one linked.
 pub const RUSQLITE_VERSION: &str = "0.43.0";
 
-/// The files of the migrations folder, plus the example file as the next version.
+/// The proposal of `jamaat-alarms.md`, next to the example file. It is not part of the launch
+/// schema; it is applied after the example file as the version after it.
+pub const REMINDERS: &str = "jamaat_reminders.sql";
+
+/// The files of the migrations folder, plus the example file and the reminders proposal next
+/// to it, each as the next version.
 pub fn files(dir: &str, later: Option<&str>) -> Result<Vec<MigrationFile>, String> {
     let mut files = load_dir(Path::new(dir)).map_err(|e| e.0)?;
     if let Some(l) = later {
         let text = std::fs::read_to_string(l).map_err(|e| format!("{l}: {e}"))?;
         files.push(new_file(files.len() as u64 + 1, "later_features", &text));
+        let r = Path::new(l).with_file_name(REMINDERS);
+        let text = std::fs::read_to_string(&r).map_err(|e| format!("{}: {e}", r.display()))?;
+        files.push(new_file(files.len() as u64 + 1, "jamaat_reminders", &text));
     }
     Ok(files)
 }
@@ -148,6 +158,18 @@ fn main() {
         }
         return;
     }
+    if args.get(1).map(|x| x.as_str()) == Some("--capacity") {
+        let n = |i: usize| args.get(i).and_then(|x| x.parse::<u32>().ok());
+        let (Some(dir), Some(db), Some(m), Some(s), Some(f)) = (args.get(2), args.get(3), n(4), n(5), n(6)) else {
+            eprintln!("usage: rcdc --capacity <migrations-dir> <new-db-file> <mosques> <slots-per-mosque> <follows>");
+            std::process::exit(2);
+        };
+        if let Err(x) = capacity::run(dir, db, m, s, f) {
+            eprintln!("rcdc --capacity could not run: {x}");
+            std::process::exit(2);
+        }
+        return;
+    }
     if args.len() < 4 {
         eprintln!("usage: rcdc <migrations-dir> <later-features.sql> <statecharts-dir> [report.md]");
         std::process::exit(2);
@@ -175,7 +197,8 @@ fn run(schema: &str, later: &str, charts: &str, report_path: Option<&str>) -> Re
         .iter()
         .flat_map(|t| models::unconditional_triggers(on(&t.1), std::slice::from_ref(t)))
         .collect();
-    let model_results = models::run_all(schema, later)?;
+    let mut model_results = models::run_all(schema, later)?;
+    model_results.extend(alarms::run(schema, later)?);
     let replace = replace::run(&conn, &bare, schema)?;
     let fixed = replace::fixed_columns(&conn)?;
     let conformance = lifecycle_check::conformance(&conn)?;

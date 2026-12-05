@@ -28,9 +28,12 @@ flowchart LR
   masjiduna_verify["masjiduna_verify<br>checks"]:::grey
   masjiduna_core --> vstd
   masjiduna_ports --> masjiduna_core
-  masjiduna_sqlite --> masjiduna_core & masjiduna_ports & rusqlite & sha2
-  masjiduna_rcdc --> masjiduna_core & masjiduna_ports & rusqlite & masjiduna_sqlite
+  masjiduna_sqlite --> masjiduna_core & masjiduna_ports & rusqlite & sha2 & jiff & jiff-tzdb
+  masjiduna_rcdc --> masjiduna_core & masjiduna_ports & rusqlite & masjiduna_sqlite & jiff & proptest
   masjiduna_verify --> masjiduna_core & sha2
+  jiff["jiff"]:::indigo
+  jiff-tzdb["jiff-tzdb"]:::indigo
+  proptest["proptest"]:::indigo
   rusqlite["rusqlite"]:::indigo
   sha2["sha2"]:::indigo
   vstd["vstd"]:::indigo
@@ -1030,6 +1033,7 @@ erDiagram
 | [`core/`](core/) | The rules that Verus proves. |
 | [`verification/README.md`](verification/README.md) | What each check does and what it trusts. |
 | [`legacy-map.md`](legacy-map.md) | Where each old table and column goes. |
+| [`jamaat-alarms.md`](jamaat-alarms.md) | Whether a jamaat alarm rings at the right moment: the rules, the evidence, what stays outside the schema. |
 
 ## How it is checked
 

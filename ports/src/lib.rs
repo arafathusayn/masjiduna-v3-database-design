@@ -12,6 +12,7 @@ pub mod access;
 pub mod ids;
 pub mod lifecycle;
 pub mod migration;
+pub mod reminder;
 
 /// The time source. The adapter's clock reads the system time; a test can pass a fixed one.
 pub trait Clock {

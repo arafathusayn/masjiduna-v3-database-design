@@ -4,18 +4,18 @@ This file is written by the `rcdc` program. Do not edit it by hand.
 
 - Engine: SQLite 3.54.1, the build bundled with the `rusqlite` crate 0.43.0. The application uses the same crate with its bundled build. The migrator and `rcdc` are one Cargo workspace with one `Cargo.lock`, so they link the same build.
 - The database was built by the migrator from the migrations folder, then the example file as the next version.
-- Schema objects read from `sqlite_schema`: 140 tables, 258 indexes, 179 triggers.
-- Decisions: 675 (564 CHECK, 33 partial-index WHERE, 78 trigger WHEN).
-- Conditions: 894. Test rows run on the engine: 2061.
+- Schema objects read from `sqlite_schema`: 143 tables, 263 indexes, 182 triggers.
+- Decisions: 702 (588 CHECK, 36 partial-index WHERE, 78 trigger WHEN).
+- Conditions: 926. Test rows run on the engine: 2142.
 - Result: **PASS**
 
 | Requirement | Covered by two rows | Impossible, proven | Missing |
 |---|---|---|---|
-| Condition changes the outcome (MC/DC) | 894 | 0 | 0 |
-| Condition varies, outcome stays 1 (RC/DC) | 50 | 844 | 0 |
-| Condition varies, outcome stays 0 (RC/DC) | 62 | 832 | 0 |
+| Condition changes the outcome (MC/DC) | 926 | 0 | 0 |
+| Condition varies, outcome stays 1 (RC/DC) | 52 | 874 | 0 |
+| Condition varies, outcome stays 0 (RC/DC) | 64 | 862 | 0 |
 
-Conditions that were also seen with the value NULL: 118 of 894.
+Conditions that were also seen with the value NULL: 128 of 926.
 
 ## Failures
 
@@ -48,6 +48,32 @@ Each line runs statements on SQLite and compares every result with the predictio
 | bystanders of an erasure | the erasure plan: rows owned by another actor, with the subject in every agent and reference column, and the children of a mosque the subject submitted, decided and edited | 1902 | agree |
 | two cells | fleet_check_exec, identity_actor_presence, its consent trigger, stubs, the home-only triggers, the presence walk, the wrong order | 9 | agree |
 | migrations through the migrator | allow-list, verified gate (admitted_exec), verified ledger (plan_exec), examples/later_features.sql | 192 | agree |
+| every tz zone through the verified loader | platform_time_zone, platform_time_zone_period, zone.rs zone_ok_exec | 598 | agree |
+| clock-change matrix: verified reading, SQL and jiff agree | zone.rs resolve_exec, RESOLVE_SQL, platform_time_zone_period | 4355 | agree |
+| proptest: local times 1900 to 2100 in every zone | zone.rs resolve_exec, RESOLVE_SQL | 20000 | agree |
+| synthetic replay: no stale ring when the notice meets its deadline | reminder.rs plan_exec, notice_deadline_exec; synthetic edits, not the legacy history | 1000 | agree |
+| day numbers and dates against the engine, 1900 to 2100 | ports reminder day_number, date_text; SQLite date(), unixepoch() | 73414 | agree |
+| plain day in Dhaka | R1 R2 R9 | 1 | agree |
+| same-day correction | R2 R4 R5 R11 | 1 | agree |
+| second jamaat | R5 R7 | 1 | agree |
+| Isha after midnight | R8 | 1 | agree |
+| Isha after midnight in a gap | R8 R9 | 1 | agree |
+| end date does not reactivate | R1 | 1 | agree |
+| cancellation | R1 R13 | 1 | agree |
+| missing time | R6 | 1 | agree |
+| New York gap and fold | R9 | 1 | agree |
+| Lord Howe half-hour change | R9 | 1 | agree |
+| Chatham quarter-hour zone | R9 | 1 | agree |
+| never late | R12 | 1 | agree |
+| SQL window equals the plan, every mosque | R1 R2 R8 R9 R13 | 1 | agree |
+| who must hear | R11 | 1 | agree |
+| unknown zone, late notice | R10 R11 | 1 | agree |
+| consumer: correction rebuilt from stored rows | R11 | 1 | agree |
+| consumer: cancellation rebuilt from stored rows | R11 R13 | 1 | agree |
+| consumer: a retry returns the stored notice | R11 | 1 | agree |
+| consumer: a new slot | R1 R11 | 1 | agree |
+| consumer: Isha after midnight, corrected after midnight | R8 R11 | 1 | agree |
+| O1 and O2: the schema does not tie the two readings | R1 R13 | 1 | agree |
 
 ## Lifecycles
 
@@ -116,7 +142,7 @@ The columns the dictionary marks as published that hold personal or sensitive da
 
 ## REPLACE over kept rows
 
-Every connection is opened by the adapter with `recursive_triggers = ON`. For each of the 60 tables with a refusing BEFORE DELETE trigger, `INSERT OR REPLACE` of an existing key and `UPDATE OR REPLACE` onto another row's unique values were both run.
+Every connection is opened by the adapter with `recursive_triggers = ON`. For each of the 62 tables with a refusing BEFORE DELETE trigger, `INSERT OR REPLACE` of an existing key and `UPDATE OR REPLACE` onto another row's unique values were both run.
 
 | Table | Result |
 |---|---|
@@ -158,6 +184,8 @@ Every connection is opened by the adapter with `recursive_triggers = ON`. For ea
 | `platform_region` | both statements were refused |
 | `platform_region_country` | both statements were refused |
 | `platform_schema_migration` | both statements were refused |
+| `platform_time_zone` | both statements were refused |
+| `platform_time_zone_period` | both statements were refused |
 | `privacy_breach` | both statements were refused |
 | `privacy_erasure_ledger` | both statements were refused |
 | `privacy_jurisdiction` | both statements were refused |
@@ -210,6 +238,7 @@ For each table with a `BEFORE UPDATE OF` trigger without WHEN, `UPDATE t SET c =
 | `platform_data_table` | 8 | as listed |
 | `platform_domain_event` | 9 | as listed |
 | `platform_region_country` | 6 | as listed |
+| `platform_time_zone_period` | 8 | as listed |
 | `privacy_consent` | 8 | as listed |
 | `privacy_processing_record` | 10 | as listed |
 | `privacy_request` | 13 | as listed |
@@ -221,7 +250,7 @@ For each table with a `BEFORE UPDATE OF` trigger without WHEN, `UPDATE t SET c =
 
 ## Triggers without a condition
 
-These 101 triggers have no WHEN, so they hold no decision. Each was fired once with a real statement.
+These 104 triggers have no WHEN, so they hold no decision. Each was fired once with a real statement.
 
 | Trigger | Result |
 |---|---|
@@ -326,6 +355,9 @@ These 101 triggers have no WHEN, so they hold no decision. Each was fired once w
 | `privacy_request_kind_no_delete` | the statement was refused |
 | `privacy_transfer_mechanism_no_delete` | the statement was refused |
 | `privacy_jurisdiction_no_delete` | the statement was refused |
+| `platform_time_zone_no_delete` | the statement was refused |
+| `platform_time_zone_period_no_delete` | the statement was refused |
+| `platform_time_zone_period_fixed` | the statement was refused |
 
 ## Every decision
 
@@ -1305,3 +1337,35 @@ T, F and N are the values TRUE, FALSE and NULL that a condition took in the test
       WHERE t.lifecycle = 'giving_campaign' AND t.from_state = OLD.status AND t.to_state = NEW.status)) = 1` | TF | rows 2 and 1 | impossible (proven) | impossible (proven) |
 | directory_mosque_capacity | `directory_mosque_capacity_min` | CHECK | 3 | `capacity >= 1` | TF | rows 2 and 1 | impossible (proven) | impossible (proven) |
 | directory_mosque_capacity | `directory_mosque_capacity_updated_ms` | CHECK | 3 | `updated_at > 0` | TF | rows 3 and 1 | impossible (proven) | impossible (proven) |
+| platform_time_zone | `platform_time_zone_name_not_blank` | CHECK | 2 | `length(trim(name)) > 0` | TF | rows 1 and 2 | impossible (proven) | impossible (proven) |
+| platform_time_zone | `platform_time_zone_name_chars` | CHECK | 2 | `name NOT GLOB '*[^A-Za-z0-9/_+-]*'` | TF | rows 1 and 2 | impossible (proven) | impossible (proven) |
+| platform_time_zone | `platform_time_zone_version_format` | CHECK | 2 | `tz_version GLOB '[0-9][0-9][0-9][0-9][a-z]*'` | TF | rows 1 and 2 | impossible (proven) | impossible (proven) |
+| platform_time_zone | `platform_time_zone_created_ms` | CHECK | 3 | `created_at > 0` | TF | rows 3 and 1 | impossible (proven) | impossible (proven) |
+| platform_time_zone | `platform_time_zone_retired_after` | CHECK | 4 | `retired_at >= created_at` | TFN | rows 2 and 1 | impossible (proven) | impossible (proven) |
+| platform_time_zone_period | `platform_time_zone_period_version_format` | CHECK | 2 | `tz_version GLOB '[0-9][0-9][0-9][0-9][a-z]*'` | TF | rows 1 and 2 | impossible (proven) | impossible (proven) |
+| platform_time_zone_period | `platform_time_zone_period_starts_whole_s` | CHECK | 3 | `starts_at % 1000 = 0` | TFN | rows 1 and 2 | impossible (proven) | impossible (proven) |
+| platform_time_zone_period | `platform_time_zone_period_ends_whole_s` | CHECK | 3 | `ends_at % 1000 = 0` | TFN | rows 1 and 2 | impossible (proven) | impossible (proven) |
+| platform_time_zone_period | `platform_time_zone_period_starts_range` | CHECK | 5 | `(starts_at) >= (-17592186044416000)` | TFN | rows 2 and 1 | impossible (proven) | impossible (proven) |
+| platform_time_zone_period | `platform_time_zone_period_starts_range` | CHECK | 5 | `(starts_at) <= (17592186044416000)` | TFN | rows 2 and 4 | impossible (proven) | impossible (proven) |
+| platform_time_zone_period | `platform_time_zone_period_ends_range` | CHECK | 5 | `(ends_at) >= (-17592186044416000)` | TFN | rows 2 and 1 | impossible (proven) | impossible (proven) |
+| platform_time_zone_period | `platform_time_zone_period_ends_range` | CHECK | 5 | `(ends_at) <= (17592186044416000)` | TFN | rows 2 and 4 | impossible (proven) | impossible (proven) |
+| platform_time_zone_period | `platform_time_zone_period_ends_after` | CHECK | 4 | `ends_at > starts_at` | TFN | rows 2 and 1 | impossible (proven) | impossible (proven) |
+| platform_time_zone_period | `platform_time_zone_period_offset_range` | CHECK | 4 | `(offset_s) >= (-1048576)` | TF | rows 2 and 1 | impossible (proven) | impossible (proven) |
+| platform_time_zone_period | `platform_time_zone_period_offset_range` | CHECK | 4 | `(offset_s) <= (1048576)` | TF | rows 2 and 4 | impossible (proven) | impossible (proven) |
+| platform_time_zone_period | `platform_time_zone_period_since_ms` | CHECK | 3 | `since > 0` | TF | rows 3 and 1 | impossible (proven) | impossible (proven) |
+| platform_time_zone_period | `platform_time_zone_period_until_after` | CHECK | 4 | `until > since` | TFN | rows 3 and 1 | impossible (proven) | impossible (proven) |
+| platform_time_zone_period | `platform_time_zone_period_current_uq` | index WHERE | 2 | `until IS NULL` | TF | rows 1 and 2 | impossible (proven) | impossible (proven) |
+| platform_time_zone_period | `platform_time_zone_period_first_uq` | index WHERE | 4 | `starts_at IS NULL` | TF | rows 1 and 3 | impossible (proven) | rows 2 and 4 |
+| platform_time_zone_period | `platform_time_zone_period_first_uq` | index WHERE | 4 | `until IS NULL` | TF | rows 1 and 2 | impossible (proven) | rows 3 and 4 |
+| reminder_notice | `reminder_notice_first_format` | CHECK | 2 | `first_day GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'` | TF | rows 1 and 2 | impossible (proven) | impossible (proven) |
+| reminder_notice | `reminder_notice_first_valid` | CHECK | 2 | `date(first_day) IS first_day` | TF | rows 1 and 2 | impossible (proven) | impossible (proven) |
+| reminder_notice | `reminder_notice_last_format` | CHECK | 2 | `last_day GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'` | TF | rows 1 and 2 | impossible (proven) | impossible (proven) |
+| reminder_notice | `reminder_notice_last_valid` | CHECK | 2 | `date(last_day) IS last_day` | TF | rows 1 and 2 | impossible (proven) | impossible (proven) |
+| reminder_notice | `reminder_notice_last_after` | CHECK | 3 | `last_day >= first_day` | TF | rows 2 and 1 | impossible (proven) | impossible (proven) |
+| reminder_notice | `reminder_notice_changed_min` | CHECK | 3 | `changed >= 0` | TF | rows 2 and 1 | impossible (proven) | impossible (proven) |
+| reminder_notice | `reminder_notice_deadline_known` | CHECK | 4 | `changed = 0` | TF | rows 1 and 3 | rows 2 and 4 | impossible (proven) |
+| reminder_notice | `reminder_notice_deadline_known` | CHECK | 4 | `deadline_at IS NOT NULL` | TF | rows 4 and 3 | rows 2 and 1 | impossible (proven) |
+| reminder_notice | `reminder_notice_version_format` | CHECK | 2 | `tz_version GLOB '[0-9][0-9][0-9][0-9][a-z]*'` | TF | rows 1 and 2 | impossible (proven) | impossible (proven) |
+| reminder_notice | `reminder_notice_sent_ms` | CHECK | 4 | `sent_at > 0` | TFN | rows 3 and 1 | impossible (proven) | impossible (proven) |
+| reminder_notice | `reminder_notice_created_ms` | CHECK | 3 | `created_at > 0` | TF | rows 3 and 1 | impossible (proven) | impossible (proven) |
+| reminder_notice | `reminder_notice_deadline_ix` | index WHERE | 2 | `deadline_at IS NOT NULL` | TF | rows 1 and 2 | impossible (proven) | impossible (proven) |

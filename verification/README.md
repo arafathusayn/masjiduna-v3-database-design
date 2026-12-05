@@ -31,13 +31,27 @@ machine; every check is in Rust.
 
 | Step | Result |
 |---|---|
-| 1. Scan | 17 core files, no escape hatch, every crate root forbids unsafe code |
-| 1. Licence | `LICENSE` is the AGPL version 3 text, 5 manifests say `AGPL-3.0-only`, 52 Rust and SQL files start with the SPDX line |
-| 2. Verus | 406 verified, 0 errors |
-| 3. Mutation checks | 43 mutants, every one refused |
+| 1. Scan | 19 core files, no escape hatch, every crate root forbids unsafe code |
+| 1. Licence | `LICENSE` is the AGPL version 3 text, 5 manifests say `AGPL-3.0-only`, 59 Rust and SQL files start with the SPDX line |
+| 2. Verus | 442 verified, 0 errors |
+| 3. Mutation checks | 57 mutants, every one refused |
 | 6. Statecharts | 15 files equal a fresh generation, 15 of 15 validate against the W3C schema |
-| 8. Models (also in `RESULTS.md`) | 20 compared, 0 failed; 101 unconditional triggers fired; REPLACE refused on 60 tables; 16 lifecycles on the engine, 15 agree in all six places |
+| 8. Models (also in `RESULTS.md`) | 46 compared, 0 failed (20 schema models and 26 jamaat alarm checks); 104 unconditional triggers fired; REPLACE refused on 62 tables; 16 lifecycles on the engine, 15 agree in all six places |
 | 9. README diagrams | equal a fresh generation |
+
+## The jamaat alarm checks
+
+Step 8 applies the proposal `examples/jamaat_reminders.sql` after `examples/later_features.sql`
+and runs the checks of `jamaat-alarms.md` on it (`verification/rcdc/src/alarms.rs`): every
+zone of the tz database embedded by `jiff-tzdb` (pinned by `Cargo.lock`) through the verified
+loader; the clock-change matrix and a proptest property, each reading local times three ways
+(the verified `resolve_exec`, SQL on the stored rows, `jiff`); `day_number` and `date_text`
+against the engine's calendar; the scenarios, the consumer step and a synthetic replay. One
+thing is outside `verify`:
+
+- `rcdc --capacity <migrations-dir> <new-db-file> <mosques> <slots-per-mosque> <follows>` fills
+  a file database with synthetic schedules and prints the query plans and the time of the notice
+  flow (section 4). It is slow and machine-dependent.
 
 ## Steps
 

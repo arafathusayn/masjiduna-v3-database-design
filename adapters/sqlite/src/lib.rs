@@ -16,6 +16,7 @@ pub mod connection;
 pub mod dictionary;
 pub mod erasure;
 pub mod lifecycle;
+pub mod reminder;
 pub mod run;
 pub mod schema;
 pub mod split;

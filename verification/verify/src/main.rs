@@ -331,6 +331,90 @@ const MUTANTS_LIST: &[Mutant] = &[
         from: "        if c == k {",
         to: "        if false {",
     },
+    Mutant {
+        name: "zone_gap_uses_offset_after",
+        file: "zone.rs",
+        from: "let u = l - before;",
+        to: "let u = l - o;",
+    },
+    Mutant {
+        name: "zone_fold_takes_later",
+        file: "zone.rs",
+        from: "if j == n || l < z.ats[j] + o {",
+        to: "if j == n || l < z.ats[j] + o - 1 {",
+    },
+    Mutant {
+        name: "zone_gap_bound_inclusive",
+        file: "zone.rs",
+        from: "if j >= 1 && l < z.ats[j - 1] + o {",
+        to: "if j >= 1 && l <= z.ats[j - 1] + o {",
+    },
+    Mutant {
+        name: "reminder_effective_counts_cancelled",
+        file: "reminder.rs",
+        from: "if !sl.cancelled && sl.start <= d {",
+        to: "if sl.start <= d {",
+    },
+    Mutant {
+        name: "reminder_effective_takes_earliest",
+        file: "reminder.rs",
+        from: "if slots[b].start < sl.start {",
+        to: "if slots[b].start > sl.start {",
+    },
+    Mutant {
+        name: "reminder_end_date_ignored",
+        file: "reminder.rs",
+        from: "Some(e) => e < d,\n                None => false,\n            };",
+        to: "Some(e) => e < d - 1,\n                None => false,\n            };",
+    },
+    Mutant {
+        name: "reminder_day_offset_ignored",
+        file: "reminder.rs",
+        from: "let l = (d + t.day_offset as i64) * DAY_S",
+        to: "let l = (d + 0) * DAY_S",
+    },
+    Mutant {
+        name: "reminder_old_revision_rings",
+        file: "reminder.rs",
+        from: "if t.rev == rev && want {",
+        to: "if want {",
+    },
+    Mutant {
+        name: "reminder_rings_after_jamaat",
+        file: "reminder.rs",
+        from: "if now < u {",
+        to: "if now < u + 600 {",
+    },
+    Mutant {
+        name: "reminder_deadline_takes_latest",
+        file: "reminder.rs",
+        from: "if a.at < t {",
+        to: "if a.at > t {",
+    },
+    Mutant {
+        name: "reminder_change_ignores_instant",
+        file: "reminder.rs",
+        from: "&& b.ordinal == a.ordinal && b.instant == a.instant {",
+        to: "&& b.ordinal == a.ordinal {",
+    },
+    Mutant {
+        name: "zone_check_skips_local_starts",
+        file: "zone.rs",
+        from: "            if la > z.ats[c] + z.offs[c] {",
+        to: "            if la > z.ats[c] + z.offs[c] + 3600 {",
+    },
+    Mutant {
+        name: "reminder_slot_check_skips_pairs",
+        file: "reminder.rs",
+        from: "            if s[a].start == s[b].start {\n                return false;",
+        to: "            if s[a].start == s[b].start && a > b {\n                return false;",
+    },
+    Mutant {
+        name: "reminder_time_check_ignores_ordinal",
+        file: "reminder.rs",
+        from: "            if ts[a].rev == ts[b].rev && ts[a].kind == ts[b].kind && ts[a].ordinal == ts[b].ordinal {",
+        to: "            if ts[a].rev == ts[b].rev && ts[a].kind == ts[b].kind && ts[a].ordinal == ts[b].ordinal && ts[a].minute == ts[b].minute {",
+    },
 ];
 
 fn fail(step: &str, msg: &str) -> ! {
